@@ -1,0 +1,66 @@
+[build-system]
+requires = ["hatchling>=1.26.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "portsentry-mcp"
+version = "0.1.0"
+description = "Cross-platform MCP server that safely diagnoses local port conflicts, reloader process trees, TIME_WAIT locks, and zombie Docker containers."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [
+    { name = "portsentry-mcp contributors" },
+]
+keywords = [
+    "mcp",
+    "model-context-protocol",
+    "ports",
+    "process-management",
+    "docker",
+    "devtools",
+    "fastmcp",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Debuggers",
+    "Topic :: System :: Networking",
+]
+dependencies = [
+    "mcp[cli]>=1.2.0,<2.0.0",
+    "psutil>=6.0.0",
+    "docker>=7.1.0",
+]
+
+[project.scripts]
+portsentry-mcp = "portsentry_mcp.server:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.24.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/portsentry_mcp"]
+
+[tool.hatch.build.targets.sdist]
+exclude = [
+    ".agents/",
+    "dist/",
+    "uv.lock",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
