@@ -26,6 +26,14 @@ AI assistants usually respond to port conflicts by guessing platform-specific sh
 | `free_port_safely(port, force=False, confirm_data_service=False, confirm_custom_service=False)` | Guarded recovery. Stops the owning container through the Docker API, or terminates the verified process/reloader tree with graceful escalation. |
 | `cleanup_zombie_containers(dry_run=True)` | Previews removable `exited`/`dead` containers by default; removes them only when `dry_run=False`. |
 
+## How it works end to end
+
+![End-to-end recovery flow](docs/assets/portsentry-flow.png)
+
+The assistant never guesses shell commands. It asks `portsentry-mcp` for facts, receives a structured report (PID, process tree, socket family, Docker owner), and then calls `free_port_safely` only for an owner the guardrails allow. Protected processes, stateful databases, and custom binaries stop the flow until a human explicitly opts in.
+
+[Open the interactive flow](docs/assets/portsentry-flow.html) for pan, zoom, focus, and export.
+
 ## Safety invariants
 
 | Invariant | Guarantee |
@@ -98,6 +106,10 @@ Add to your MCP client config. Windows paths:
 ## Live demo: chaos dashboard
 
 The repository ships a zero-dependency dashboard and five live failure scenarios:
+
+![portsentry-mcp chaos dashboard](docs/assets/dashboard.png)
+
+*Simulation mode: Scenario 2 (reloader trap) is active while Scenario 1 is already recovered. Every panel shown here runs without binding live ports or touching Docker.*
 
 ```powershell
 uv run python demo_showcase/chaos_orchestrator.py

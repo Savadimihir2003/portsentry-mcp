@@ -59,6 +59,7 @@ packages = ["src/portsentry_mcp"]
 exclude = [
     ".agents/",
     "dist/",
+    "docs/assets/",
     "docs/superpowers/",
     "uv.lock",
 ]

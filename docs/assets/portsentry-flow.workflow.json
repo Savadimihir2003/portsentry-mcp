@@ -1,0 +1,89 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "How portsentry-mcp Recovers a Blocked Dev Port",
+    "animation": "trace",
+    "quality_profile": "showcase",
+    "legend": { "mode": "hidden" },
+    "output": "docs/assets/portsentry-flow.html"
+  },
+  "lanes": [
+    { "id": "user", "label": "Developer + AI Assistant" },
+    { "id": "mcp", "label": "portsentry-mcp (stdio)" },
+    { "id": "guard", "label": "Safety Guardrails", "variant": "exception" }
+  ],
+  "phases": [
+    { "id": "detect", "label": "1. Detect", "fromCol": 0, "toCol": 1 },
+    { "id": "diagnose", "label": "2. Diagnose", "fromCol": 2, "toCol": 3, "variant": "emphasis" },
+    { "id": "act", "label": "3. Guard + recover", "fromCol": 4, "toCol": 5, "variant": "security" }
+  ],
+  "groups": [
+    { "id": "ai_intake", "label": "Ask for facts, not shell guesses", "lane": "user", "fromCol": 0, "toCol": 1, "variant": "emphasis" },
+    { "id": "diagnosis", "label": "Read live state first", "lane": "mcp", "fromCol": 2, "toCol": 3, "variant": "dashed" },
+    { "id": "guard_gate", "label": "Risky actions stop here", "lane": "guard", "fromCol": 4, "toCol": 5, "variant": "security" }
+  ],
+  "mainPath": ["conflict", "assistant", "mcp", "inspect", "classify", "recover"],
+  "semanticChecks": {
+    "allowedRoots": ["conflict"],
+    "allowedTerminals": ["resume"],
+    "requiredEdges": [
+      { "from": "assistant", "to": "mcp" },
+      { "from": "mcp", "to": "inspect" },
+      { "from": "inspect", "to": "classify" },
+      { "from": "classify", "to": "recover" },
+      { "from": "classify", "to": "blocked" },
+      { "from": "recover", "to": "resume" }
+    ]
+  },
+  "nodes": [
+    { "id": "conflict", "lane": "user", "col": 0, "type": "external", "label": "Port Conflict", "sublabel": "EADDRINUSE 10048", "tag": "service won't start" },
+    { "id": "assistant", "lane": "user", "col": 1, "type": "frontend", "label": "AI Assistant", "sublabel": "Claude · Cursor", "tag": "asks for facts" },
+    { "id": "mcp", "lane": "mcp", "col": 2, "type": "backend", "label": "portsentry-mcp", "sublabel": "5 tools · stdio", "tag": "structured results" },
+    { "id": "inspect", "lane": "mcp", "col": 3, "type": "messagebus", "label": "Inspect & Scan", "sublabel": "PID · tree · socket" },
+    { "id": "classify", "lane": "guard", "col": 4, "type": "security", "label": "Guardrails", "sublabel": "Invariants A–E", "tag": "safety gate" },
+    { "id": "recover", "lane": "mcp", "col": 5, "type": "backend", "label": "Free & Verify", "sublabel": "free_port_safely", "tag": "graceful first", "width": 104 },
+    { "id": "blocked", "lane": "guard", "col": 5, "type": "security", "label": "Blocked", "sublabel": "needs consent" },
+    { "id": "resume", "lane": "user", "col": 5, "type": "external", "label": "Service Up", "sublabel": "GREEN HEALTHY" }
+  ],
+  "edges": [
+    { "id": "asks", "from": "conflict", "to": "assistant", "label": "asks why", "variant": "emphasis" },
+    { "id": "calls-tool", "from": "assistant", "to": "mcp", "label": "calls MCP tool", "variant": "emphasis" },
+    { "id": "inspect-port", "from": "mcp", "to": "inspect", "label": "inspect_port", "variant": "emphasis" },
+    { "id": "facts", "from": "inspect", "to": "classify", "label": "process + socket facts", "variant": "emphasis" },
+    { "id": "safe", "from": "classify", "to": "recover", "label": "safe to stop", "variant": "emphasis" },
+    { "id": "risky", "from": "classify", "to": "blocked", "label": "stateful / protected / custom", "variant": "security", "role": "error" },
+    { "id": "consent", "from": "blocked", "to": "recover", "label": "explicit opt-in", "variant": "dashed", "role": "branch" },
+    { "id": "restarts", "from": "recover", "to": "resume", "label": "port free", "variant": "emphasis" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Five tools, one contract",
+      "items": [
+        "inspect_port + scan_dev_ports: facts first",
+        "free_port_safely: guarded recovery",
+        "list + cleanup zombie containers"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Safety before action",
+      "items": [
+        "A: self/OS/IDE PIDs blocked",
+        "B: data services need consent",
+        "C/D/E: tree kill + reuse check"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "What changes for the user",
+      "items": [
+        "No guessed lsof / netstat / taskkill",
+        "Only verified-safe processes stop",
+        "Explanation + next step",
+        "Service restarts on a free port"
+      ]
+    }
+  ]
+}
