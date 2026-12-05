@@ -17,7 +17,7 @@ cd portsentry-mcp
 uv sync
 ```
 
-Requires Python 3.10+ and [uv](https://docs.astral.sh/uv/).
+Requires Windows, Python 3.10+, and [uv](https://docs.astral.sh/uv/).
 
 ## Verification before a pull request
 
@@ -28,7 +28,7 @@ uv run pytest -v
 uv build
 ```
 
-The suite must pass on your OS. The stdio integration test spawns the real server and fails if stdout is redirected or the FastMCP constructor regresses.
+The suite must pass on Windows. The stdio integration test spawns the real server and fails if stdout is redirected or the FastMCP constructor regresses.
 
 For changes to termination, process-tree, Docker, or socket logic, also run the live demo:
 
@@ -73,7 +73,14 @@ demo_showcase/
 
 ## Changing the protected lists
 
-`PROTECTED_BINARIES`, `STATEFUL_BINARIES`, and `DEV_SUPERVISORS` are policy data. Add a parametrized test for each new entry and confirm that protected entries cannot be terminated even with `force=True` or `confirm_data_service=True`.
+`PROTECTED_BINARIES`, `STATEFUL_BINARIES`, and `DEV_SUPERVISORS` are policy data. Unknown or custom binaries outside `DEV_SUPERVISORS` are blocked by default and require explicit opt-in confirmation (`confirm_custom_service=True` or `PORTSENTRY_CONFIRM_CUSTOM_SERVICE=1`), while `PROTECTED_BINARIES` remain hard-blocked and `STATEFUL_BINARIES` require `confirm_data_service=True`. Add a parametrized test for each new entry and confirm that protected entries cannot be terminated even with `force=True`, `confirm_data_service=True`, or `confirm_custom_service=True`.
+
+## Release process
+
+1. Update `CHANGELOG.md` with the release notes and date.
+2. Align the version string across `pyproject.toml`, `src/portsentry_mcp/__init__.py`, and `server.json`.
+3. Run `uv run pytest -v` and `uv build` on Windows to verify tests and package archives.
+4. `.github/workflows/release.yml` is prepared for `windows-latest` CI/release execution (`workflow_dispatch` or `v*` tag push) to validate, build, and (on `v*` tags) publish via PyPI Trusted Publishing.
 
 ## Style
 
@@ -86,14 +93,10 @@ demo_showcase/
 
 Include:
 
-- OS and version
+- Windows version and build
 - Python version and `portsentry-mcp` version
 - The full Markdown output of `inspect_port` for the affected port
 - Whether Docker was running
 - The exact MCP client and configuration
 
 Do not paste secrets, full environment dumps, or unrelated process command lines.
-
-## License
-
-By contributing, you agree that your contribution is licensed under the MIT License.

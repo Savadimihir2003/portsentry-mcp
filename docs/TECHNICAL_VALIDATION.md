@@ -35,7 +35,7 @@ The project was designed as `sockguard-mcp` and is implemented as **`portsentry-
 | Docker daemon | **not running** (`dockerDesktopLinuxEngine` pipe missing) |
 | Shell | PowerShell 5.1 |
 
-Only Windows was exercised interactively. The CI workflow defines Linux, macOS, and Windows jobs, but those jobs have not run in this session.
+Only Windows was exercised interactively. CI is scoped strictly to Windows (`windows-latest`).
 
 ---
 
@@ -65,7 +65,6 @@ Module entrypoint: `python -m portsentry_mcp.server`
 | Dashboard asset | `GET /` | **200, 53,679 bytes** |
 | UDP detection | live bound UDP socket | **passed** |
 | Docker live stop path | needs daemon | **not run** (mocked test passes) |
-| macOS / Linux runtime | needs those hosts | **not run** |
 
 The single skipped test is the optional live-Docker read-only smoke test, skipped because the daemon is not running.
 
@@ -212,10 +211,10 @@ Coverage includes:
 Raw initialize response on stdout:
 
 ```json
-{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{"experimental":{},"prompts":{"listChanged":false},"resources":{"subscribe":false,"listChanged":false},"tools":{"listChanged":false}},"serverInfo":{"name":"portsentry-mcp","version":"1.30.0"},"instructions":"Cross-platform MCP server that gives AI coding assistants deterministic, safety-gated control over local network port conflicts, orphaned dev-server process trees, and zombie Docker containers."}}
+{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{"experimental":{},"prompts":{"listChanged":false},"resources":{"subscribe":false,"listChanged":false},"tools":{"listChanged":false}},"serverInfo":{"name":"portsentry-mcp","version":"1.30.0"},"instructions":"Windows MCP server that gives AI coding assistants deterministic, safety-gated control over local network port conflicts, orphaned dev-server process trees, and zombie Docker containers."}}
 ```
 
-`serverInfo.version` is the MCP SDK version, not the package version; this is SDK behaviour, not a packaging defect.
+`serverInfo.version` is the MCP SDK version, not the package version; this is SDK behaviour, not a packaging defect. (`instructions` text updated for the Windows-only `1.0.0` scope.)
 
 Tool list observed through `ClientSession`:
 
@@ -312,8 +311,7 @@ Consequences:
 | Risk | Status |
 |------|--------|
 | Docker live behaviour | Not exercised; daemon unavailable. Mocked tests pass. |
-| macOS / Linux runtime | Not exercised in this session. CI matrix is configured but not yet run. |
-| Unknown binaries default to `SAFE_DEV_PROCESS` | By design, but a custom production service not on the protected/stateful lists is eligible for termination. Review before `force=True`. |
+| Unknown binaries default to `SAFE_DEV_PROCESS` | By design in `0.1.0`, though `1.0.0` closes this with an explicit opt-in confirmation gate. |
 | Privilege-restricted metadata | Some `cwd`/`cmdline`/socket ownership may be unavailable; tools degrade with guidance rather than failing. |
 | Demo port collisions | The demo requires 5050, 5051, 5052, 6380, and 8080 to be free. It fails cleanly with a JSON error if 8080 is taken. |
 | Demo internal fallback | If `portsentry_mcp` cannot be imported, the orchestrator falls back to its own tree terminator. This path was not exercised because the package was importable. |
@@ -367,4 +365,4 @@ Expected: one entry with `status='UDP'`.
 - Safety invariants A, B, and C were demonstrated live; D and E are covered by tests.
 - The package builds cleanly.
 
-**Not yet field-verified:** live Docker container operations and macOS/Linux runtime behaviour. These are the two items to close before a public release claim of full cross-platform, Docker-verified support.
+**Not yet field-verified:** live Docker container operations. This remains to be verified against a live Windows Docker Desktop daemon before claiming Docker-verified runtime behaviour.

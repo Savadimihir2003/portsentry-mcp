@@ -29,7 +29,7 @@ START_MONO = time.monotonic()
 
 
 class NexusHTTPServer(ThreadingHTTPServer):
-    """Cross-platform HTTP server with Windows dual-bind prevention and IPv6 isolation."""
+    """Windows HTTP server with SO_EXCLUSIVEADDRUSE dual-bind prevention and IPv6 isolation."""
 
     daemon_threads = True
     allow_reuse_address = os.name != "nt"

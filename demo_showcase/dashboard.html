@@ -6,6 +6,7 @@
   <title>portsentry-mcp — AI-Guided Recovery &amp; Live Chaos Dashboard</title>
   <style>
     :root {
+      color-scheme: dark;
       --bg-canvas: #0b0f14;
       --bg-rail: #10161f;
       --bg-surface: #141b24;
@@ -14,10 +15,11 @@
 
       --border-subtle: #243041;
       --border-strong: #35465e;
+      --border-interactive: #5a7091;
 
       --text-primary: #e6edf6;
       --text-secondary: #a8b8cd;
-      --text-muted: #8294ad;
+      --text-muted: #94a7c2;
 
       --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
       --font-mono: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
@@ -99,9 +101,47 @@
       -webkit-font-smoothing: antialiased;
     }
 
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .skip-link {
+      position: absolute;
+      left: 12px;
+      top: -64px;
+      z-index: 100;
+      padding: 10px 14px;
+      border-radius: 7px;
+      background: #0369a1;
+      color: #f8fafc;
+      border: 1px solid #38bdf8;
+      font-weight: 600;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+
+    .skip-link:focus-visible {
+      top: 12px;
+    }
+
+    #main-content {
+      scroll-margin-top: 16px;
+    }
+
     button:focus-visible,
     summary:focus-visible,
-    a:focus-visible {
+    a:focus-visible,
+    .scenario-btn:focus-visible,
+    .seg-btn:focus-visible,
+    #main-content:focus-visible {
       outline: 2px solid var(--accent-ai);
       outline-offset: 2px;
     }
@@ -247,9 +287,10 @@
       align-items: center;
       justify-content: center;
       gap: 7px;
+      min-height: 36px;
       padding: 7px 13px;
       border-radius: 7px;
-      border: 1px solid var(--border-strong);
+      border: 1px solid var(--border-interactive);
       background: var(--bg-elevated);
       color: var(--text-primary);
       font-family: var(--font-sans);
@@ -262,7 +303,7 @@
 
     .btn:hover:not(:disabled) {
       background: #222e3e;
-      border-color: #4b617f;
+      border-color: #7288a8;
     }
 
     .btn:active:not(:disabled) {
@@ -270,27 +311,27 @@
     }
 
     .btn:disabled {
-      opacity: 0.45;
+      opacity: 0.58;
       cursor: not-allowed;
     }
 
     .btn-primary {
-      background: #0284c7;
+      background: #0369a1;
       border-color: #38bdf8;
       color: #f8fafc;
     }
     .btn-primary:hover:not(:disabled) {
-      background: #0369a1;
+      background: #075985;
       border-color: #7dd3fc;
     }
 
     .btn-success {
-      background: #059669;
+      background: #047857;
       border-color: #34d399;
       color: #f8fafc;
     }
     .btn-success:hover:not(:disabled) {
-      background: #047857;
+      background: #065f46;
       border-color: #6ee7b7;
     }
 
@@ -313,7 +354,8 @@
     }
 
     .btn-sm {
-      padding: 5px 10px;
+      min-height: 36px;
+      padding: 6px 11px;
       font-size: 12px;
     }
 
@@ -339,9 +381,10 @@
       display: inline-flex;
       align-items: center;
       gap: 7px;
+      min-height: 36px;
       padding: 6px 12px;
       border-radius: 7px;
-      border: 1px solid var(--border-subtle);
+      border: 1px solid var(--border-interactive);
       background: var(--bg-surface);
       color: var(--text-secondary);
       font-family: var(--font-sans);
@@ -353,7 +396,7 @@
 
     .scenario-btn:hover:not(:disabled) {
       background: var(--bg-elevated);
-      border-color: var(--border-strong);
+      border-color: #7288a8;
       color: var(--text-primary);
     }
 
@@ -361,6 +404,11 @@
       background: var(--accent-ai-bg);
       border-color: var(--accent-ai-border);
       color: var(--text-primary);
+    }
+
+    .scenario-btn.completed .scen-done-icon {
+      color: var(--green-fg);
+      flex-shrink: 0;
     }
 
     .scenario-btn .port-tag {
@@ -372,6 +420,10 @@
 
     .scenario-btn[aria-pressed="true"] .port-tag {
       color: var(--accent-ai);
+    }
+
+    #scenario-progress-pill {
+      margin-left: auto;
     }
 
     /* Main Workspace Grid */
@@ -397,6 +449,7 @@
       border: 1px solid var(--border-subtle);
       border-radius: 10px;
       padding: 18px;
+      min-width: 0;
     }
 
     .panel-header {
@@ -406,6 +459,13 @@
       justify-content: space-between;
       gap: 10px;
       margin-bottom: 14px;
+    }
+
+    .panel-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
     }
 
     .panel-title {
@@ -472,11 +532,11 @@
     .segmented {
       display: inline-flex;
       flex-wrap: wrap;
-      gap: 2px;
+      gap: 4px;
       padding: 3px;
       border-radius: 8px;
       background: var(--bg-code);
-      border: 1px solid var(--border-subtle);
+      border: 1px solid var(--border-interactive);
     }
 
     .seg-btn {
@@ -486,7 +546,8 @@
       font-family: var(--font-sans);
       font-size: 11.5px;
       font-weight: 600;
-      padding: 4px 9px;
+      min-height: 36px;
+      padding: 6px 10px;
       border-radius: 5px;
       cursor: pointer;
       transition: background-color 140ms ease, color 140ms ease;
@@ -549,10 +610,12 @@
 
     /* 4-Step Recovery Stepper */
     .stepper {
+      list-style: none;
+      margin: 0 0 14px;
+      padding: 0;
       display: grid;
       grid-template-columns: repeat(4, minmax(0, 1fr));
       gap: 8px;
-      margin-bottom: 14px;
     }
 
     @media (max-width: 740px) {
@@ -675,6 +738,7 @@
       border: 1px solid var(--border-subtle);
       border-radius: 7px;
       padding: 10px 12px;
+      min-width: 0;
     }
 
     .tool-row-head {
@@ -684,6 +748,7 @@
       justify-content: space-between;
       gap: 8px;
       margin-bottom: 4px;
+      min-width: 0;
     }
 
     .tool-sig {
@@ -691,15 +756,22 @@
       font-size: 12.5px;
       font-weight: 600;
       color: var(--accent-ai);
+      overflow-wrap: anywhere;
+      min-width: 0;
     }
 
     .tool-summary {
       font-size: 12.5px;
       color: var(--text-secondary);
       margin-bottom: 6px;
+      overflow-wrap: anywhere;
     }
 
     details.raw-details summary {
+      display: inline-flex;
+      align-items: center;
+      min-height: 36px;
+      padding: 6px 0;
       cursor: pointer;
       font-size: 11.5px;
       font-weight: 600;
@@ -780,7 +852,13 @@
       gap: 8px;
     }
 
+    .port-heading {
+      margin: 0;
+      line-height: 1.3;
+    }
+
     .port-num {
+      display: block;
       font-family: var(--font-mono);
       font-variant-numeric: tabular-nums;
       font-size: 15px;
@@ -789,7 +867,9 @@
     }
 
     .port-role {
+      display: block;
       font-size: 12px;
+      font-weight: 500;
       color: var(--text-secondary);
     }
 
@@ -935,10 +1015,155 @@
     .sev-dot.warning { background: var(--amber-dot); }
     .sev-dot.protected { background: var(--violet-dot); }
     .sev-dot.info { background: var(--accent-ai); }
+
+    .audit-sev-label {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--bg-code);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-secondary);
+    }
+    .audit-sev-label.success { color: var(--green-fg); border-color: var(--green-border); }
+    .audit-sev-label.error { color: var(--red-fg); border-color: var(--red-border); }
+    .audit-sev-label.warning { color: var(--amber-fg); border-color: var(--amber-border); }
+    .audit-sev-label.protected { color: var(--violet-fg); border-color: var(--violet-border); }
+    .audit-sev-label.info { color: var(--accent-ai); border-color: var(--accent-ai-border); }
+
+    /* Per-Scenario Recovery Latency Table */
+    .latency-summary {
+      margin-bottom: 14px;
+    }
+
+    .latency-table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border-subtle);
+      border-radius: 7px;
+      background: var(--bg-rail);
+    }
+
+    .latency-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+
+    .latency-table th,
+    .latency-table td {
+      padding: 6px 9px;
+      border-bottom: 1px solid var(--border-subtle);
+      text-align: left;
+    }
+
+    .latency-table tbody tr:last-child td {
+      border-bottom: none;
+    }
+
+    .latency-table th {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      background: var(--bg-code);
+    }
+
+    .latency-table td {
+      color: var(--text-primary);
+    }
+
+    .latency-table .num {
+      text-align: right;
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    @media (pointer: coarse), (max-width: 768px) {
+      .btn,
+      .btn-sm,
+      .scenario-btn,
+      .seg-btn,
+      details.raw-details summary {
+        min-height: 44px;
+      }
+    }
+
+    @media (max-width: 640px) {
+      .topbar,
+      .scenario-strip,
+      .workspace {
+        padding-left: 12px;
+        padding-right: 12px;
+      }
+
+      .notice-banner {
+        margin: 10px 12px 0;
+      }
+
+      .panel {
+        padding: 14px;
+      }
+
+      .btn {
+        white-space: normal;
+        text-align: center;
+        max-width: 100%;
+        overflow-wrap: anywhere;
+      }
+
+      .scenario-btn {
+        max-width: 100%;
+        white-space: normal;
+      }
+
+      .pill {
+        max-width: 100%;
+        white-space: normal;
+        overflow-wrap: anywhere;
+      }
+
+      #orch-shield {
+        border-radius: 8px;
+      }
+
+      #nexus-detail {
+        overflow-wrap: anywhere;
+      }
+
+      #scenario-progress-pill {
+        margin-left: 0;
+      }
+
+      .audit-row {
+        grid-template-columns: minmax(0, 1fr) auto;
+      }
+
+      .audit-time {
+        grid-column: 1 / -1;
+      }
+    }
+
+    @media (max-width: 440px) {
+      .stepper {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .btn,
+      .scenario-btn,
+      .seg-btn,
+      .skip-link {
+        transition-duration: 0ms !important;
+      }
+    }
   </style>
 </head>
 <body>
   <div class="app-shell">
+    <a class="skip-link" href="#main-content">Skip to main content</a>
     <header class="topbar">
       <div class="brand-group">
         <span class="brand-mark" aria-hidden="true">
@@ -948,8 +1173,13 @@
           </svg>
         </span>
         <h1 class="brand-title">portsentry-mcp</h1>
-        <span id="poll-badge" class="pill live"><span class="dot"></span><span id="poll-text">LIVE · 500ms</span></span>
-        <button id="btn-toggle-poll" type="button" class="btn btn-sm">Pause Polling</button>
+        <span id="poll-badge" class="pill live"><span class="dot" aria-hidden="true"></span><span id="poll-text">LIVE · 500ms</span></span>
+        <button id="btn-toggle-poll" type="button" class="btn btn-sm" aria-pressed="false">Pause Polling</button>
+        <span id="sim-mode-badge" class="pill live" aria-live="polite" aria-atomic="true">
+          <span class="dot" aria-hidden="true"></span>
+          <span id="sim-mode-text">LIVE HOST</span>
+        </span>
+        <button id="btn-sim-toggle" type="button" class="btn btn-sm" aria-pressed="false" aria-label="Toggle in-memory simulation mode">Sim Mode: Off</button>
       </div>
 
       <div class="topbar-controls">
@@ -979,28 +1209,34 @@
     <nav class="scenario-strip" aria-label="Chaos Scenarios">
       <span class="scenario-strip-label">Scenarios</span>
       <button type="button" class="scenario-btn" data-scenario="1" aria-pressed="false">
-        <span>1 · Ghost Conflict</span><span class="port-tag">:5050</span>
+        <svg class="scen-done-icon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><polyline points="3,8.5 6.5,12 13,4.5"/></svg>
+        <span>1 · Ghost Conflict</span><span class="port-tag">:5050</span><span class="sr-only scen-done-sr"></span>
       </button>
       <button type="button" class="scenario-btn" data-scenario="2" aria-pressed="false">
-        <span>2 · Reloader Trap</span><span class="port-tag">:5051</span>
+        <svg class="scen-done-icon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><polyline points="3,8.5 6.5,12 13,4.5"/></svg>
+        <span>2 · Reloader Trap</span><span class="port-tag">:5051</span><span class="sr-only scen-done-sr"></span>
       </button>
       <button type="button" class="scenario-btn" data-scenario="3" aria-pressed="false">
-        <span>3 · IPv6 Shadow</span><span class="port-tag">:5052</span>
+        <svg class="scen-done-icon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><polyline points="3,8.5 6.5,12 13,4.5"/></svg>
+        <span>3 · IPv6 Shadow</span><span class="port-tag">:5052</span><span class="sr-only scen-done-sr"></span>
       </button>
       <button type="button" class="scenario-btn" data-scenario="4" aria-pressed="false">
-        <span>4 · Stateful DB Gate</span><span class="port-tag">:6380</span>
+        <svg class="scen-done-icon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><polyline points="3,8.5 6.5,12 13,4.5"/></svg>
+        <span>4 · Stateful DB Gate</span><span class="port-tag">:6380</span><span class="sr-only scen-done-sr"></span>
       </button>
       <button type="button" class="scenario-btn" data-scenario="5" aria-pressed="false">
-        <span>5 · Protected PID</span><span class="port-tag">:8080 / PID 1</span>
+        <svg class="scen-done-icon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><polyline points="3,8.5 6.5,12 13,4.5"/></svg>
+        <span>5 · Protected PID</span><span class="port-tag">:8080 / PID 1</span><span class="sr-only scen-done-sr"></span>
       </button>
+      <span id="scenario-progress-pill" class="pill tabular" aria-live="polite" aria-atomic="true">0 / 5 completed</span>
     </nav>
 
-    <div id="notice-banner" class="notice-banner" role="status" aria-live="polite">
+    <div id="notice-banner" class="notice-banner" role="status" aria-live="polite" aria-atomic="true" hidden>
       <span id="notice-text"></span>
       <button id="btn-dismiss-notice" type="button" class="btn btn-sm">Dismiss</button>
     </div>
 
-    <main class="workspace">
+    <main id="main-content" class="workspace" tabindex="-1">
       <!-- Left Column: AI-Guided Recovery Narrative -->
       <section class="panel" aria-labelledby="ai-heading">
         <div class="panel-header">
@@ -1033,7 +1269,7 @@
           <p id="developer-prompt" class="prompt-text"></p>
         </div>
 
-        <div id="stepper" class="stepper" aria-label="Recovery Workflow Steps"></div>
+        <ol id="stepper" class="stepper" aria-label="Recovery Workflow Steps"></ol>
 
         <div class="ai-actions">
           <button id="btn-ai-diagnose" type="button" class="btn btn-primary">1. AI Diagnose</button>
@@ -1041,12 +1277,19 @@
           <button id="btn-kill-child" type="button" class="btn btn-warning" hidden>Trigger Child-Only Kill Trap</button>
           <button id="btn-confirm-db" type="button" class="btn btn-danger" hidden>Confirm Data Service Shutdown (confirm_data_service=True)</button>
           <button id="btn-launch-v2-inline" type="button" class="btn btn-success" hidden>Launch NexusAPI v2.0</button>
+          <button id="btn-next-scenario" type="button" class="btn btn-primary">
+            <span id="next-scenario-label">Start Scenario 1</span>
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="3" y1="8" x2="12.5" y2="8"/>
+              <polyline points="8.5,4 12.5,8 8.5,12"/>
+            </svg>
+          </button>
         </div>
 
         <div class="ai-explanation">
-          <h3 class="section-subtitle">AI Plain-Language Diagnosis</h3>
+          <h4 class="section-subtitle">AI Plain-Language Diagnosis</h4>
           <p id="ai-plain-language" class="ai-prose"></p>
-          <div id="guardrail-callout" class="guardrail-callout" hidden>
+          <div id="guardrail-callout" class="guardrail-callout" role="status" aria-live="polite" aria-atomic="true" hidden>
             <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex-shrink:0;margin-top:2px;">
               <path d="M8 1.5L13.5 3.8v4c0 3.3-2.3 5.8-5.5 6.7C4.8 13.6 2.5 11.1 2.5 7.8v-4L8 1.5z"/>
               <line x1="8" y1="5" x2="8" y2="8.5"/>
@@ -1057,7 +1300,7 @@
         </div>
 
         <div>
-          <h3 class="section-subtitle">MCP Tool Telemetry</h3>
+          <h4 class="section-subtitle">MCP Tool Telemetry</h4>
           <div id="tool-list" class="tool-list"></div>
         </div>
       </section>
@@ -1099,10 +1342,38 @@
               <span>Activity &amp; Audit Feed</span>
             </h2>
 
-            <div class="segmented" role="group" aria-label="Audit Filter">
-              <button type="button" class="seg-btn" data-filter="all" aria-pressed="true">All</button>
-              <button type="button" class="seg-btn" data-filter="guardrails" aria-pressed="false">Guardrails</button>
-              <button type="button" class="seg-btn" data-filter="latency" aria-pressed="false">Latency</button>
+            <div class="panel-actions">
+              <div class="segmented" role="group" aria-label="Audit Filter">
+                <button type="button" class="seg-btn" data-filter="all" aria-pressed="true">All</button>
+                <button type="button" class="seg-btn" data-filter="guardrails" aria-pressed="false">Guardrails</button>
+                <button type="button" class="seg-btn" data-filter="latency" aria-pressed="false">Latency</button>
+              </div>
+              <button id="btn-export-audit" type="button" class="btn btn-sm" aria-label="Export audit log as JSON">
+                <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M8 2.5v7"/>
+                  <polyline points="5,7 8,10 11,7"/>
+                  <path d="M2.5 11v2a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-2"/>
+                </svg>
+                <span>Export JSON</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="latency-summary" aria-labelledby="latency-heading">
+            <h3 id="latency-heading" class="section-subtitle">Per-Scenario Recovery Latency</h3>
+            <div class="latency-table-wrap">
+              <table class="latency-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Scenario</th>
+                    <th scope="col" class="num">Runs</th>
+                    <th scope="col" class="num">Min (ms)</th>
+                    <th scope="col" class="num">Avg (ms)</th>
+                    <th scope="col" class="num">Last (ms)</th>
+                  </tr>
+                </thead>
+                <tbody id="latency-summary-body"></tbody>
+              </table>
             </div>
           </div>
 
@@ -1120,22 +1391,37 @@
         inFlight: false,
         paused: false,
         actionBusy: false,
+        simMode: false,
         consecutiveErrors: 0,
         timerId: null,
         auditFilter: "all",
         lastTelemetry: null,
         signatures: {
           ai: "",
-          ports: {},
+          portsAll: "",
           audit: "",
-          nexus: ""
+          nexus: "",
+          progress: "",
+          latency: ""
         }
       };
+
+      const SCENARIO_LABELS = [
+        { id: 1, label: "1 · Ghost Conflict" },
+        { id: 2, label: "2 · Reloader Trap" },
+        { id: 3, label: "3 · IPv6 Shadow" },
+        { id: 4, label: "4 · Stateful DB Gate" },
+        { id: 5, label: "5 · Protected PID" }
+      ];
 
       const el = {
         pollBadge: document.getElementById("poll-badge"),
         pollText: document.getElementById("poll-text"),
         btnTogglePoll: document.getElementById("btn-toggle-poll"),
+        simModeBadge: document.getElementById("sim-mode-badge"),
+        simModeText: document.getElementById("sim-mode-text"),
+        btnSimToggle: document.getElementById("btn-sim-toggle"),
+        scenarioProgressPill: document.getElementById("scenario-progress-pill"),
         orchShieldText: document.getElementById("orch-shield-text"),
         btnRestartV2: document.getElementById("btn-restart-v2"),
         btnReset: document.getElementById("btn-reset"),
@@ -1152,6 +1438,8 @@
         btnKillChild: document.getElementById("btn-kill-child"),
         btnConfirmDb: document.getElementById("btn-confirm-db"),
         btnLaunchV2Inline: document.getElementById("btn-launch-v2-inline"),
+        btnNextScenario: document.getElementById("btn-next-scenario"),
+        nextScenarioLabel: document.getElementById("next-scenario-label"),
         aiPlainLanguage: document.getElementById("ai-plain-language"),
         guardrailCallout: document.getElementById("guardrail-callout"),
         guardrailCalloutText: document.getElementById("guardrail-callout-text"),
@@ -1161,15 +1449,19 @@
         nexusDetail: document.getElementById("nexus-detail"),
         nexusLatency: document.getElementById("nexus-latency"),
         portGrid: document.getElementById("port-grid"),
+        latencySummaryBody: document.getElementById("latency-summary-body"),
+        btnExportAudit: document.getElementById("btn-export-audit"),
         auditList: document.getElementById("audit-list")
       };
 
       function showNotice(kind, message) {
         if (!message) {
+          el.noticeBanner.hidden = true;
           el.noticeBanner.className = "notice-banner";
           el.noticeText.textContent = "";
           return;
         }
+        el.noticeBanner.hidden = false;
         el.noticeBanner.className = "notice-banner visible " + kind;
         el.noticeText.textContent = message;
       }
@@ -1183,15 +1475,22 @@
       function setButtonBusy(busy) {
         state.actionBusy = busy;
         const buttons = [
+          el.btnTogglePoll,
+          el.btnSimToggle,
           el.btnRestartV2,
           el.btnReset,
           el.btnAiDiagnose,
           el.btnAiRecover,
           el.btnKillChild,
           el.btnConfirmDb,
-          el.btnLaunchV2Inline
+          el.btnLaunchV2Inline,
+          el.btnNextScenario,
+          el.btnExportAudit
         ];
         buttons.forEach((btn) => {
+          if (btn) btn.setAttribute("aria-busy", busy ? "true" : "false");
+        });
+        document.querySelectorAll(".scenario-btn, [data-client]").forEach((btn) => {
           btn.setAttribute("aria-busy", busy ? "true" : "false");
         });
       }
@@ -1226,6 +1525,7 @@
       }
 
       function updatePollBadge() {
+        el.btnTogglePoll.setAttribute("aria-pressed", state.paused ? "true" : "false");
         if (state.paused) {
           el.pollBadge.className = "pill paused";
           el.pollText.textContent = "PAUSED";
@@ -1281,11 +1581,12 @@
         const top = document.createElement("div");
         top.className = "port-card-top";
 
-        const titleWrap = document.createElement("div");
-        const num = document.createElement("div");
+        const titleWrap = document.createElement("h3");
+        titleWrap.className = "port-heading";
+        const num = document.createElement("span");
         num.className = "port-num";
         num.textContent = ":" + pData.port;
-        const role = document.createElement("div");
+        const role = document.createElement("span");
         role.className = "port-role";
         role.textContent = pData.role;
         titleWrap.appendChild(num);
@@ -1295,6 +1596,7 @@
         statusPill.className = "pill " + (pData.status_key || "idle");
         const dot = document.createElement("span");
         dot.className = "dot";
+        dot.setAttribute("aria-hidden", "true");
         const stText = document.createElement("span");
         stText.textContent = pData.status;
         statusPill.appendChild(dot);
@@ -1384,9 +1686,16 @@
           const meta = document.createElement("div");
           meta.className = "audit-meta";
 
+          const sevKey = evt.severity || "info";
           const sev = document.createElement("span");
-          sev.className = "sev-dot " + (evt.severity || "info");
+          sev.className = "sev-dot " + sevKey;
+          sev.setAttribute("aria-hidden", "true");
           meta.appendChild(sev);
+
+          const sevLabel = document.createElement("span");
+          sevLabel.className = "audit-sev-label " + sevKey;
+          sevLabel.textContent = sevKey.toUpperCase();
+          meta.appendChild(sevLabel);
 
           if (evt.port) {
             const pTag = document.createElement("span");
@@ -1433,16 +1742,32 @@
         if (sig === state.signatures.ai) return;
         state.signatures.ai = sig;
 
-        // Scenario strip active state
-        document.querySelectorAll(".scenario-btn").forEach((btn) => {
+        // Scenario strip active state & roving tabindex
+        const scenarioBtns = Array.from(document.querySelectorAll(".scenario-btn"));
+        let hasActiveScen = false;
+        scenarioBtns.forEach((btn) => {
           const sid = Number(btn.getAttribute("data-scenario"));
-          btn.setAttribute("aria-pressed", sid === scen.id ? "true" : "false");
+          const isActive = sid === scen.id;
+          if (isActive) hasActiveScen = true;
+          btn.setAttribute("aria-pressed", isActive ? "true" : "false");
+          btn.setAttribute("tabindex", isActive ? "0" : "-1");
         });
+        if (!hasActiveScen && scenarioBtns.length > 0) {
+          scenarioBtns[0].setAttribute("tabindex", "0");
+        }
 
-        // Client switcher active state
-        document.querySelectorAll("[data-client]").forEach((btn) => {
-          btn.setAttribute("aria-pressed", btn.getAttribute("data-client") === scen.ai_client ? "true" : "false");
+        // Client switcher active state & roving tabindex
+        const clientBtns = Array.from(document.querySelectorAll("[data-client]"));
+        let hasActiveClient = false;
+        clientBtns.forEach((btn) => {
+          const isActive = btn.getAttribute("data-client") === scen.ai_client;
+          if (isActive) hasActiveClient = true;
+          btn.setAttribute("aria-pressed", isActive ? "true" : "false");
+          btn.setAttribute("tabindex", isActive ? "0" : "-1");
         });
+        if (!hasActiveClient && clientBtns.length > 0) {
+          clientBtns[0].setAttribute("tabindex", "0");
+        }
 
         el.scenarioTitle.textContent = scen.title || "";
         el.clientBadge.textContent = "via " + (scen.ai_client || "Claude Desktop") + " · stdio MCP";
@@ -1463,8 +1788,11 @@
         // Stepper
         clearChildren(el.stepper);
         (scen.ai_diagnosis_steps || []).forEach((st) => {
-          const box = document.createElement("div");
+          const box = document.createElement("li");
           box.className = "step-item " + (st.status || "pending");
+          if (st.status === "active") {
+            box.setAttribute("aria-current", "step");
+          }
           const head = document.createElement("div");
           head.className = "step-head";
           head.textContent = st.step + ". " + st.label;
@@ -1483,6 +1811,29 @@
         el.btnKillChild.hidden = !acts.can_kill_child_only;
         el.btnConfirmDb.hidden = !acts.can_confirm_data_service;
         el.btnLaunchV2Inline.hidden = !(scen.id === 1 && port5050 && port5050.status === "AMBER CLEARED");
+
+        // Guided 1->5 Next Scenario CTA
+        const scenId = Number(scen.id || 0);
+        if (scenId === 0) {
+          el.btnNextScenario.hidden = false;
+          el.btnNextScenario.className = "btn btn-primary";
+          el.nextScenarioLabel.textContent = "Start Scenario 1";
+          el.btnNextScenario.dataset.nextAction = "scenario-1";
+        } else if (scenId >= 1 && scenId < 5) {
+          const isStepDone = scen.phase === "resolved" || (scenId === 1 && port5050 && port5050.status === "GREEN HEALTHY");
+          el.btnNextScenario.hidden = false;
+          el.btnNextScenario.className = isStepDone ? "btn btn-primary" : "btn";
+          el.nextScenarioLabel.textContent = "Next: Scenario " + (scenId + 1);
+          el.btnNextScenario.dataset.nextAction = "scenario-" + (scenId + 1);
+        } else if (scenId === 5 && scen.phase === "guardrail_blocked") {
+          el.btnNextScenario.hidden = false;
+          el.btnNextScenario.className = "btn btn-success";
+          el.nextScenarioLabel.textContent = "Finish & Reset All";
+          el.btnNextScenario.dataset.nextAction = "reset";
+        } else {
+          el.btnNextScenario.hidden = true;
+          el.btnNextScenario.dataset.nextAction = "";
+        }
 
         // Plain-language explanation & Guardrail banner
         const diag = scen.ai_diagnosis || {};
@@ -1554,19 +1905,180 @@
         });
       }
 
+      function renderScenarioProgress(progress) {
+        const p = progress || {};
+        const completed = new Set(p.completed_scenarios || p.completed_ids || []);
+        const sig = Array.from(completed).sort((a, b) => a - b).join(",") + "|" + String(p.current_scenario || 0);
+        if (sig === state.signatures.progress) return;
+        state.signatures.progress = sig;
+
+        document.querySelectorAll(".scenario-btn").forEach((btn) => {
+          const sid = Number(btn.getAttribute("data-scenario"));
+          const isDone = completed.has(sid);
+          btn.classList.toggle("completed", isDone);
+          const icon = btn.querySelector(".scen-done-icon");
+          const sr = btn.querySelector(".scen-done-sr");
+          if (icon) icon.hidden = !isDone;
+          if (sr) sr.textContent = isDone ? " (completed)" : "";
+        });
+
+        const total = Number(p.total_scenarios || 5);
+        el.scenarioProgressPill.textContent = completed.size + " / " + total + " completed";
+        el.scenarioProgressPill.className = completed.size === total ? "pill green_healthy tabular" : "pill tabular";
+      }
+
+      function renderLatencySummary(summaryData) {
+        const raw = summaryData || {};
+        const scenariosMap = raw.scenarios || raw;
+        const sig = JSON.stringify(scenariosMap);
+        if (sig === state.signatures.latency) return;
+        state.signatures.latency = sig;
+
+        const fmtMs = (val) => (val === null || val === undefined ? "—" : Number(val).toFixed(2));
+        clearChildren(el.latencySummaryBody);
+
+        SCENARIO_LABELS.forEach((item) => {
+          const rowData = (Array.isArray(scenariosMap)
+            ? scenariosMap.find((s) => Number(s.id) === item.id)
+            : scenariosMap[String(item.id)]) || {};
+
+          const tr = document.createElement("tr");
+
+          const tdName = document.createElement("td");
+          tdName.textContent = item.label;
+
+          const tdRuns = document.createElement("td");
+          tdRuns.className = "num";
+          tdRuns.textContent = String(rowData.recovery_count !== undefined ? rowData.recovery_count : 0);
+
+          const tdMin = document.createElement("td");
+          tdMin.className = "num";
+          tdMin.textContent = fmtMs(rowData.min_ms);
+
+          const tdAvg = document.createElement("td");
+          tdAvg.className = "num";
+          tdAvg.textContent = fmtMs(rowData.avg_ms);
+
+          const tdLast = document.createElement("td");
+          tdLast.className = "num";
+          tdLast.textContent = fmtMs(rowData.last_ms);
+
+          tr.appendChild(tdName);
+          tr.appendChild(tdRuns);
+          tr.appendChild(tdMin);
+          tr.appendChild(tdAvg);
+          tr.appendChild(tdLast);
+          el.latencySummaryBody.appendChild(tr);
+        });
+      }
+
+      async function exportAuditJson() {
+        el.btnExportAudit.setAttribute("aria-busy", "true");
+        let payloadText = "";
+        try {
+          const res = await fetch("/api/audit/export", { cache: "no-store" });
+          if (res.ok) {
+            payloadText = await res.text();
+          }
+        } catch (_err) {
+          payloadText = "";
+        }
+
+        if (!payloadText) {
+          const t = state.lastTelemetry || {};
+          payloadText = JSON.stringify(
+            {
+              schema_version: "1.0",
+              exported_at: new Date().toISOString(),
+              sim_mode: state.simMode,
+              orchestrator_pid: t.orchestrator_pid || null,
+              orchestrator_port: t.orchestrator_port || null,
+              scenario_progress: t.scenario_progress || {},
+              scenario_latency_summary: t.scenario_latency_summary || {},
+              audit_event_count: (t.audit_feed || []).length,
+              audit_feed: t.audit_feed || []
+            },
+            null,
+            2
+          );
+        }
+
+        try {
+          const blob = new Blob([payloadText], { type: "application/json;charset=utf-8" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = "portsentry-audit-export.json";
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          showNotice("success", "Audit log exported as JSON.");
+        } finally {
+          el.btnExportAudit.setAttribute("aria-busy", "false");
+        }
+      }
+
+      function wireRovingKeyboard(groupEl, itemSelector) {
+        if (!groupEl) return;
+        const getItems = () => Array.from(groupEl.querySelectorAll(itemSelector));
+        const initItems = getItems();
+        let activeIdx = initItems.findIndex((b) => b.getAttribute("aria-pressed") === "true");
+        if (activeIdx < 0) activeIdx = 0;
+        initItems.forEach((b, idx) => b.setAttribute("tabindex", idx === activeIdx ? "0" : "-1"));
+
+        groupEl.addEventListener("keydown", (e) => {
+          const items = getItems();
+          if (items.length === 0) return;
+          const curIdx = items.indexOf(document.activeElement);
+          if (curIdx < 0) return;
+
+          let nextIdx = -1;
+          if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+            nextIdx = (curIdx + 1) % items.length;
+          } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+            nextIdx = (curIdx - 1 + items.length) % items.length;
+          } else if (e.key === "Home") {
+            nextIdx = 0;
+          } else if (e.key === "End") {
+            nextIdx = items.length - 1;
+          }
+
+          if (nextIdx >= 0) {
+            e.preventDefault();
+            items.forEach((b, idx) => b.setAttribute("tabindex", idx === nextIdx ? "0" : "-1"));
+            items[nextIdx].focus();
+          }
+        });
+      }
+
       function renderTelemetry(data) {
         if (!data) return;
         state.lastTelemetry = data;
+        state.simMode = Boolean(data.sim_mode);
 
         el.orchShieldText.textContent =
           "Orchestrator PID " + data.orchestrator_pid + " · :" + data.orchestrator_port + " · " + data.orchestrator_status;
 
-        if (data.portsentry_mcp_available) {
-          el.mcpEnginePill.className = "pill green_healthy";
-          el.mcpEnginePill.textContent = "portsentry-mcp Live";
-        } else {
+        if (state.simMode) {
+          el.simModeBadge.className = "pill ai-badge";
+          el.simModeText.textContent = "SIM MODE · IN-MEMORY";
+          el.btnSimToggle.setAttribute("aria-pressed", "true");
+          el.btnSimToggle.textContent = "Sim Mode: On";
           el.mcpEnginePill.className = "pill ai-badge";
-          el.mcpEnginePill.textContent = "psutil Guarded Mode";
+          el.mcpEnginePill.textContent = "Simulated In-Memory Mode";
+        } else {
+          el.simModeBadge.className = "pill live";
+          el.simModeText.textContent = "LIVE HOST";
+          el.btnSimToggle.setAttribute("aria-pressed", "false");
+          el.btnSimToggle.textContent = "Sim Mode: Off";
+          if (data.portsentry_mcp_available) {
+            el.mcpEnginePill.className = "pill green_healthy";
+            el.mcpEnginePill.textContent = "portsentry-mcp Live";
+          } else {
+            el.mcpEnginePill.className = "pill ai-badge";
+            el.mcpEnginePill.textContent = "psutil Guarded Mode";
+          }
         }
 
         // NexusAPI v2.0 strip
@@ -1606,6 +2118,8 @@
           });
         }
 
+        renderScenarioProgress(data.scenario_progress);
+        renderLatencySummary(data.scenario_latency_summary);
         renderAiPanel(data.active_scenario || {}, portsObj["5050"]);
         renderAuditFeed(data.audit_feed || []);
       }
@@ -1654,10 +2168,25 @@
         }
       });
 
+      el.btnSimToggle.addEventListener("click", () => {
+        postAction("/api/sim", { enabled: !state.simMode, sim_mode: !state.simMode });
+      });
+
       el.btnDismissNotice.addEventListener("click", () => showNotice("", ""));
       el.btnRestartV2.addEventListener("click", () => postAction("/api/restart-v2", {}));
       el.btnLaunchV2Inline.addEventListener("click", () => postAction("/api/restart-v2", {}));
       el.btnReset.addEventListener("click", () => postAction("/api/reset", {}));
+      el.btnExportAudit.addEventListener("click", () => exportAuditJson());
+
+      el.btnNextScenario.addEventListener("click", () => {
+        const nextAct = el.btnNextScenario.dataset.nextAction || "scenario-1";
+        if (nextAct === "reset") {
+          postAction("/api/reset", {});
+        } else if (nextAct.startsWith("scenario-")) {
+          const sid = nextAct.slice("scenario-".length);
+          postAction("/api/scenario/" + sid, {});
+        }
+      });
 
       document.querySelectorAll(".scenario-btn").forEach((btn) => {
         btn.addEventListener("click", () => {
@@ -1677,7 +2206,9 @@
         btn.addEventListener("click", () => {
           state.auditFilter = btn.getAttribute("data-filter") || "all";
           document.querySelectorAll("[data-filter]").forEach((b) => {
-            b.setAttribute("aria-pressed", b === btn ? "true" : "false");
+            const pressed = b === btn;
+            b.setAttribute("aria-pressed", pressed ? "true" : "false");
+            b.setAttribute("tabindex", pressed ? "0" : "-1");
           });
           state.signatures.audit = "";
           if (state.lastTelemetry) {
@@ -1703,6 +2234,12 @@
         postAction("/api/ai/recover", { confirm_data_service: true, force: false });
       });
 
+      wireRovingKeyboard(document.querySelector(".scenario-strip"), ".scenario-btn");
+      document.querySelectorAll(".segmented").forEach((seg) => {
+        wireRovingKeyboard(seg, ".seg-btn");
+      });
+
+      renderLatencySummary({});
       // Initial poll
       pollOnce();
     })();

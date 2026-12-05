@@ -16,6 +16,7 @@ class SafetyClassification(str, Enum):
     """Safety category assigned to a process or port owner."""
 
     SAFE_DEV_PROCESS = "SAFE_DEV_PROCESS"
+    CUSTOM_SERVICE = "CUSTOM_SERVICE"
     STATEFUL_DATA_SERVICE = "STATEFUL_DATA_SERVICE"
     DOCKER_CONTAINER = "DOCKER_CONTAINER"
     SYSTEM_PROTECTED = "SYSTEM_PROTECTED"
@@ -93,6 +94,20 @@ DOCKER_PROXY_BINARIES: frozenset[str] = frozenset(
 )
 
 _PYTHON_VERSIONED_RE = re.compile(r"^python\d+(?:\.\d+)*$")
+_TRUTHY_ENV_VALUES: frozenset[str] = frozenset({"1", "true", "yes", "on"})
+
+
+def _env_confirm_custom_service() -> bool:
+    """Return True when PORTSENTRY_CONFIRM_CUSTOM_SERVICE enables custom-binary opt-in."""
+    raw = os.environ.get("PORTSENTRY_CONFIRM_CUSTOM_SERVICE", "")
+    return raw.strip().lower() in _TRUTHY_ENV_VALUES
+
+
+def _is_known_dev_candidates(candidates: set[str]) -> bool:
+    """Return True if normalized candidates match a recognized dev runtime or supervisor."""
+    if candidates & DEV_SUPERVISORS:
+        return True
+    return any(_PYTHON_VERSIONED_RE.fullmatch(candidate) is not None for candidate in candidates)
 
 
 @dataclass(frozen=True)
@@ -156,7 +171,7 @@ def classify_process(
     cmdline: list[str] | None = None,
     is_docker_proxy: bool = False,
 ) -> SafetyClassification:
-    """Classify a process into one of the four safety tiers."""
+    """Classify a process into one of the safety tiers."""
     if pid is None:
         if not (name or "").strip():
             return SafetyClassification.SYSTEM_PROTECTED
@@ -178,7 +193,10 @@ def classify_process(
     if is_docker_proxy or is_docker_proxy_binary(name, cmdline):
         return SafetyClassification.DOCKER_CONTAINER
 
-    return SafetyClassification.SAFE_DEV_PROCESS
+    if _is_known_dev_candidates(candidates):
+        return SafetyClassification.SAFE_DEV_PROCESS
+
+    return SafetyClassification.CUSTOM_SERVICE
 
 
 def is_dev_supervisor(name: str, cmdline: list[str] | None = None) -> bool:
@@ -192,9 +210,7 @@ def is_dev_supervisor(name: str, cmdline: list[str] | None = None) -> bool:
         return False
     if is_docker_proxy_binary(name, cmdline):
         return False
-    if candidates & DEV_SUPERVISORS:
-        return True
-    return any(_PYTHON_VERSIONED_RE.fullmatch(candidate) is not None for candidate in candidates)
+    return _is_known_dev_candidates(candidates)
 
 
 def check_termination_allowed(
@@ -205,8 +221,9 @@ def check_termination_allowed(
     parent_pid: int | None = None,
     cmdline: list[str] | None = None,
     is_docker_proxy: bool = False,
+    confirm_custom_service: bool = False,
 ) -> GuardrailDecision:
-    """Evaluate termination invariants A, B, and Docker proxy routing for a process."""
+    """Evaluate termination invariants A, B, Docker proxy routing, and custom-binary opt-in."""
     effective_self_pid = os.getpid() if self_pid is None else self_pid
     effective_parent_pid = os.getppid() if parent_pid is None else parent_pid
 
@@ -344,17 +361,54 @@ def check_termination_allowed(
             ),
         )
 
+    if _is_known_dev_candidates(candidates):
+        return GuardrailDecision(
+            allowed=True,
+            classification=SafetyClassification.SAFE_DEV_PROCESS,
+            reason=(
+                f"Process '{name}' (PID {pid}) is a recognized dev runtime/supervisor "
+                "(SAFE_DEV_PROCESS) and is cleared for graceful termination."
+            ),
+            requires_confirmation=False,
+            guidance=(
+                "Resolve any reloader supervisor tree in the same working directory, terminate "
+                "gracefully first, wait up to 3 seconds, and escalate only if still alive."
+            ),
+        )
+
+    if not (confirm_custom_service or _env_confirm_custom_service()):
+        return GuardrailDecision(
+            allowed=False,
+            classification=SafetyClassification.CUSTOM_SERVICE,
+            reason=(
+                f"Blocked unknown/custom binary: '{name}' (PID {pid}) is not a recognized "
+                "dev runtime or supervisor. Stopping an unverified custom/production service "
+                "requires explicit opt-in confirmation."
+            ),
+            requires_confirmation=True,
+            guidance=(
+                f"Explain to the developer that '{name}' (PID {pid}) is a custom or "
+                "unrecognized binary. Ask for explicit confirmation, then re-run "
+                "free_port_safely with confirm_custom_service=True (or set "
+                "PORTSENTRY_CONFIRM_CUSTOM_SERVICE=1)."
+            ),
+        )
+
+    opt_in_source = (
+        "confirm_custom_service=True"
+        if confirm_custom_service
+        else "PORTSENTRY_CONFIRM_CUSTOM_SERVICE"
+    )
     return GuardrailDecision(
         allowed=True,
-        classification=SafetyClassification.SAFE_DEV_PROCESS,
+        classification=SafetyClassification.CUSTOM_SERVICE,
         reason=(
-            f"Process '{name}' (PID {pid}) is classified as SAFE_DEV_PROCESS and is cleared "
-            "for graceful termination."
+            f"Custom/unknown process '{name}' (PID {pid}) cleared via explicit {opt_in_source}."
         ),
         requires_confirmation=False,
         guidance=(
-            "Resolve any reloader supervisor tree in the same working directory, terminate "
-            "gracefully first, wait up to 3 seconds, and escalate only if still alive."
+            "Send graceful termination first, wait up to 3 seconds, and escalate only if "
+            "still alive."
         ),
     )
 

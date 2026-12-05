@@ -1,7 +1,7 @@
 """Chaos Orchestrator & AI-Guided Recovery Server for portsentry-mcp demo_showcase.
 
 Launchable via:
-    uv run python demo_showcase/chaos_orchestrator.py [--host 127.0.0.1] [--port 8080]
+    uv run python demo_showcase/chaos_orchestrator.py [--host 127.0.0.1] [--port 8080] [--sim]
 
 Serves `dashboard.html` and JSON telemetry/action endpoints for 5 scenarios:
 1. Ghost background process (`v1-ghost` on 127.0.0.1:5050) blocking `v2-healthy`.
@@ -117,6 +117,14 @@ VALID_CLIENTS: tuple[str, ...] = (
     "Windsurf",
 )
 
+SCENARIO_CATALOG: dict[int, dict[str, Any]] = {
+    1: {"id": 1, "slug": "ghost-5050", "name": "Ghost Conflict", "port": 5050},
+    2: {"id": 2, "slug": "reloader-5051", "name": "Reloader Trap", "port": 5051},
+    3: {"id": 3, "slug": "ipv6-5052", "name": "IPv6 Shadow", "port": 5052},
+    4: {"id": 4, "slug": "stateful-6380", "name": "Stateful DB Gate", "port": 6380},
+    5: {"id": 5, "slug": "protected-pid", "name": "Protected PID", "port": 8080},
+}
+
 
 def _utc_now() -> tuple[str, str]:
     now = datetime.now(timezone.utc)
@@ -161,8 +169,24 @@ class ManagedWorker:
     started_at: float = field(default_factory=time.monotonic)
 
 
+@dataclass
+class SimWorker:
+    port: int
+    mode: str
+    host: str
+    pid: int
+    process_name: str = "python.exe"
+    cmdline: list[str] = field(default_factory=list)
+    ram_mb: float = 28.4
+    simulate_service: str | None = None
+    child_pid: int | None = None
+    child_ram_mb: float = 21.6
+    respawn_count: int = 0
+    started_at: float = field(default_factory=time.monotonic)
+
+
 class OrchestratorHTTPServer(ThreadingHTTPServer):
-    """Cross-platform orchestrator server preventing accidental Windows dual-bind."""
+    """Windows HTTP orchestrator server with SO_EXCLUSIVEADDRUSE dual-bind prevention."""
 
     daemon_threads = True
     allow_reuse_address = os.name != "nt"
@@ -191,9 +215,10 @@ class OrchestratorHTTPServer(ThreadingHTTPServer):
 class ChaosOrchestrator:
     """Thread-safe simulation orchestrator and AI-guided recovery engine."""
 
-    def __init__(self, host: str = "127.0.0.1", port: int = 8080) -> None:
+    def __init__(self, host: str = "127.0.0.1", port: int = 8080, sim_mode: bool = False) -> None:
         self.host = host
         self.port = port
+        self.sim_mode: bool = bool(sim_mode)
         self.start_mono = time.monotonic()
         self.orchestrator_pid = os.getpid()
 
@@ -201,6 +226,8 @@ class ChaosOrchestrator:
         self.state_lock = threading.RLock()
 
         self.managed_workers: dict[int, ManagedWorker] = {}
+        self.sim_workers: dict[int, SimWorker] = {}
+        self._sim_pid_seq: int = 910000
         self.port_states: dict[int, str] = {p: "IDLE" for p in MONITORED_PORTS}
         self.port_reasons: dict[int, str] = {
             p: "No active listener bound." for p in MONITORED_PORTS
@@ -208,6 +235,8 @@ class ChaosOrchestrator:
         self.last_recovery_latency_ms: dict[int, float | None] = {
             p: None for p in MONITORED_PORTS
         }
+        self.completed_scenarios: set[int] = set()
+        self.scenario_latencies: dict[int, list[float]] = {i: [] for i in range(1, 6)}
 
         self.ai_client: str = "Claude Desktop"
         self.active_scenario: dict[str, Any] = self._build_idle_scenario()
@@ -215,15 +244,21 @@ class ChaosOrchestrator:
 
         self._event_seq = 0
         self.audit_feed: deque[dict[str, Any]] = deque(maxlen=80)
+        mode_desc = "in-memory simulation" if self.sim_mode else "live host"
         self._append_audit(
             event_type="ORCHESTRATOR_READY",
             severity="info",
             port=self.port,
             pid=self.orchestrator_pid,
             tool="chaos_orchestrator",
-            message=f"Chaos Orchestrator listening on {self.host}:{self.port} (PID {self.orchestrator_pid} protected).",
+            message=f"Chaos Orchestrator listening on {self.host}:{self.port} ({mode_desc}, PID {self.orchestrator_pid} protected).",
             latency_ms=0.8,
         )
+
+    def _next_sim_pid(self) -> int:
+        with self.state_lock:
+            self._sim_pid_seq += 1
+            return self._sim_pid_seq
 
     def _build_default_nexus_v2(self) -> dict[str, Any]:
         return {
@@ -481,14 +516,20 @@ class ChaosOrchestrator:
         return {"killed_pids": killed_pids, "escalated": escalated}
 
     def cleanup_all_workers(self) -> list[int]:
-        """Terminate all tracked demo worker trees cleanly."""
+        """Terminate all tracked demo worker trees cleanly (or clear simulated workers)."""
         all_killed: list[int] = []
         with self.state_lock:
             workers = list(self.managed_workers.values())
             self.managed_workers.clear()
+            sim_workers = list(self.sim_workers.values())
+            self.sim_workers.clear()
         for w in workers:
             res = self._terminate_worker_tree(w)
             all_killed.extend(res["killed_pids"])
+        for sw in sim_workers:
+            all_killed.append(sw.pid)
+            if sw.child_pid is not None:
+                all_killed.append(sw.child_pid)
         return all_killed
 
     # ------------------------------------------------------------------
@@ -496,7 +537,7 @@ class ChaosOrchestrator:
     # ------------------------------------------------------------------
 
     def _safe_net_connections(self) -> list[Any]:
-        """Cross-platform socket scan resilient to AccessDenied / RuntimeError."""
+        """Windows socket scan resilient to AccessDenied / RuntimeError."""
         try:
             return list(psutil.net_connections(kind="inet"))
         except (psutil.AccessDenied, RuntimeError, OSError):
@@ -622,7 +663,208 @@ class ChaosOrchestrator:
 
         return [root_node], active_pids, round(total_ram, 2)
 
+    def _build_sim_port_snapshot(self, port: int) -> dict[str, Any]:
+        """Build pure in-memory port telemetry for --sim mode without touching sockets or psutil."""
+        with self.state_lock:
+            sim_w = self.sim_workers.get(port)
+            port_status = self.port_states.get(port, "IDLE")
+            port_reason = self.port_reasons.get(port, "No active listener bound.")
+            rec_latency = self.last_recovery_latency_ms.get(port)
+
+        tree: list[dict[str, Any]] = []
+        active_pids: list[int] = []
+        ram_mb = 0.0
+        mode_name: str | None = None
+        process_name: str | None = None
+        classification = "NONE"
+        respawn_count = 0
+        socket_family = "IPv6" if port == 5052 else "IPv4"
+        socket_interface = "::1" if port == 5052 else "127.0.0.1"
+        socket_state = "UNBOUND"
+        all_bindings: list[dict[str, Any]] = []
+
+        mods = _load_portsentry_mcp()
+        guardrails = mods.get("guardrails")
+
+        if sim_w is not None:
+            mode_name = sim_w.mode
+            socket_family = "IPv6" if ":" in sim_w.host else "IPv4"
+            socket_interface = sim_w.host
+            socket_state = "LISTEN"
+            respawn_count = sim_w.respawn_count
+            process_name = sim_w.process_name
+            cmdline_str = " ".join(sim_w.cmdline) if sim_w.cmdline else sim_w.process_name
+
+            if guardrails is not None and hasattr(guardrails, "classify_process"):
+                try:
+                    classification = str(
+                        guardrails.classify_process(
+                            sim_w.pid,
+                            sim_w.process_name,
+                            cmdline=sim_w.cmdline,
+                        )
+                    )
+                except Exception:
+                    classification = self._classify_process(sim_w.pid, sim_w.process_name, sim_w.cmdline)
+            else:
+                classification = self._classify_process(sim_w.pid, sim_w.process_name, sim_w.cmdline)
+
+            if sim_w.mode == "reloader-tree":
+                children_nodes: list[dict[str, Any]] = []
+                active_pids = [sim_w.pid]
+                ram_mb = round(sim_w.ram_mb, 2)
+                if sim_w.child_pid is not None:
+                    child_cmd = (
+                        f"{sim_w.process_name} worker_app.py --mode reloader-child "
+                        f"--host {sim_w.host} --port {sim_w.port} --parent-pid {sim_w.pid}"
+                    )
+                    children_nodes.append(
+                        {
+                            "pid": sim_w.child_pid,
+                            "ppid": sim_w.pid,
+                            "role": "child-worker",
+                            "name": sim_w.process_name,
+                            "cmdline": child_cmd,
+                            "ram_mb": sim_w.child_ram_mb,
+                            "status": "running",
+                            "children": [],
+                        }
+                    )
+                    active_pids.append(sim_w.child_pid)
+                    ram_mb = round(sim_w.ram_mb + sim_w.child_ram_mb, 2)
+                tree = [
+                    {
+                        "pid": sim_w.pid,
+                        "ppid": self.orchestrator_pid,
+                        "role": "supervisor",
+                        "name": sim_w.process_name,
+                        "cmdline": cmdline_str,
+                        "ram_mb": sim_w.ram_mb,
+                        "status": "running",
+                        "children": children_nodes,
+                    }
+                ]
+            else:
+                active_pids = [sim_w.pid]
+                ram_mb = round(sim_w.ram_mb, 2)
+                tree = [
+                    {
+                        "pid": sim_w.pid,
+                        "ppid": self.orchestrator_pid,
+                        "role": "listener",
+                        "name": sim_w.process_name,
+                        "cmdline": cmdline_str,
+                        "ram_mb": sim_w.ram_mb,
+                        "status": "running",
+                        "children": [],
+                    }
+                ]
+
+            all_bindings.append(
+                {
+                    "family": socket_family,
+                    "ip": socket_interface,
+                    "state": "LISTEN",
+                    "pid": active_pids[-1],
+                }
+            )
+
+        endpoint = f"http://{'[' + socket_interface + ']' if ':' in socket_interface else socket_interface}:{port}/health"
+        if sim_w is None:
+            http_health: dict[str, Any] = {
+                "reachable": False,
+                "status_code": None,
+                "badge": "UNBOUND",
+                "endpoint": endpoint,
+                "latency_ms": None,
+                "payload": {},
+            }
+        elif sim_w.mode == "v2-healthy":
+            http_health = {
+                "reachable": True,
+                "status_code": 200,
+                "badge": "200 HEALTHY",
+                "endpoint": endpoint,
+                "latency_ms": 1.2,
+                "payload": {"service": "NexusAPI", "status": "healthy", "version": "2.0.0", "mode": "v2-healthy", "simulated": True},
+            }
+        elif sim_w.mode == "stateful-service":
+            http_health = {
+                "reachable": True,
+                "status_code": 200,
+                "badge": "200 REDIS-SIM",
+                "endpoint": endpoint,
+                "latency_ms": 1.4,
+                "payload": {
+                    "service": "NexusDataStore",
+                    "status": "healthy",
+                    "simulated_service": sim_w.simulate_service or "redis-server",
+                    "mode": "stateful-service",
+                    "simulated": True,
+                },
+            }
+        elif sim_w.mode == "reloader-tree":
+            http_health = {
+                "reachable": True,
+                "status_code": 503,
+                "badge": "503 RELOADER",
+                "endpoint": endpoint,
+                "latency_ms": 1.6,
+                "payload": {"service": "NexusAPI", "status": "degraded", "mode": "reloader-tree", "simulated": True},
+            }
+        else:
+            http_health = {
+                "reachable": True,
+                "status_code": 503,
+                "badge": "503 GHOST",
+                "endpoint": endpoint,
+                "latency_ms": 1.5,
+                "payload": {"service": "NexusAPI", "status": "degraded", "mode": "v1-ghost", "simulated": True},
+            }
+
+        if port == 5050 and sim_w is not None and sim_w.mode == "v2-healthy":
+            with self.state_lock:
+                self.nexus_v2["status"] = "healthy"
+                self.nexus_v2["pid"] = sim_w.pid
+                self.nexus_v2["http_code"] = 200
+                self.nexus_v2["uptime_s"] = round(time.monotonic() - sim_w.started_at, 2)
+                self.nexus_v2["latency_ms"] = http_health["latency_ms"]
+                self.nexus_v2["last_error"] = None
+
+        status_key = port_status.lower().replace(" ", "_")
+        bind_label = (
+            f"[{socket_interface}]:{port}" if socket_family == "IPv6" else f"{socket_interface}:{port}"
+        )
+
+        return {
+            "port": port,
+            "role": PORT_ROLES[port],
+            "status": port_status,
+            "state": port_status,
+            "status_key": status_key,
+            "status_reason": port_reason,
+            "classification": classification,
+            "socket": {
+                "family": socket_family,
+                "interface": socket_interface,
+                "bind_label": bind_label,
+                "state": socket_state,
+                "all_bindings": all_bindings,
+            },
+            "active_pids": active_pids,
+            "primary_pid": active_pids[0] if active_pids else None,
+            "process_name": process_name,
+            "mode": mode_name,
+            "ram_mb": ram_mb,
+            "process_tree": tree,
+            "respawn_count": respawn_count,
+            "http_health": http_health,
+            "last_recovery_latency_ms": rec_latency,
+        }
+
     def _build_port_snapshot(self, port: int, net_conns: list[Any]) -> dict[str, Any]:
+        if self.sim_mode:
+            return self._build_sim_port_snapshot(port)
         with self.state_lock:
             worker = self.managed_workers.get(port)
             port_status = self.port_states.get(port, "IDLE")
@@ -764,9 +1006,93 @@ class ChaosOrchestrator:
             "last_recovery_latency_ms": rec_latency,
         }
 
+    def _build_scenario_progress(self) -> dict[str, Any]:
+        """Build guided 1->5 scenario completion status under state_lock."""
+        with self.state_lock:
+            current_id = int(self.active_scenario.get("id", 0))
+            completed_sorted = sorted(self.completed_scenarios)
+            next_rec = next((i for i in range(1, 6) if i not in self.completed_scenarios), None)
+            steps: dict[str, Any] = {}
+            for sid in range(1, 6):
+                info = SCENARIO_CATALOG[sid]
+                is_done = sid in self.completed_scenarios
+                if is_done:
+                    step_status = "completed"
+                elif sid == current_id:
+                    step_status = "active"
+                elif sid == next_rec:
+                    step_status = "next"
+                else:
+                    step_status = "pending"
+                steps[str(sid)] = {
+                    "id": sid,
+                    "slug": info["slug"],
+                    "name": info["name"],
+                    "port": self.port if sid == 5 else info["port"],
+                    "completed": is_done,
+                    "status": step_status,
+                }
+            return {
+                "current_scenario": current_id,
+                "completed_scenarios": completed_sorted,
+                "completed_count": len(completed_sorted),
+                "total_scenarios": 5,
+                "next_recommended": next_rec,
+                "all_completed": len(completed_sorted) == 5,
+                "steps": steps,
+            }
+
+    def _build_latency_summary(self) -> dict[str, Any]:
+        """Build per-scenario recovery latency aggregates under state_lock."""
+        with self.state_lock:
+            scenarios: dict[str, Any] = {}
+            all_samples: list[float] = []
+            for sid in range(1, 6):
+                info = SCENARIO_CATALOG[sid]
+                samples = list(self.scenario_latencies.get(sid, []))
+                count = len(samples)
+                all_samples.extend(samples)
+                scenarios[str(sid)] = {
+                    "id": sid,
+                    "slug": info["slug"],
+                    "name": info["name"],
+                    "recovery_count": count,
+                    "min_ms": round(min(samples), 2) if samples else None,
+                    "avg_ms": round(sum(samples) / count, 2) if samples else None,
+                    "max_ms": round(max(samples), 2) if samples else None,
+                    "last_ms": round(samples[-1], 2) if samples else None,
+                }
+            total_recoveries = len(all_samples)
+            overall_avg = round(sum(all_samples) / total_recoveries, 2) if all_samples else None
+            return {
+                "scenarios": scenarios,
+                "total_recoveries": total_recoveries,
+                "overall_avg_ms": overall_avg,
+            }
+
+    def export_audit_log(self) -> dict[str, Any]:
+        """Build exportable JSON audit log with scenario progress & recovery latency summary."""
+        iso, _ = _utc_now()
+        with self.state_lock:
+            progress = self._build_scenario_progress()
+            latency_summary = self._build_latency_summary()
+            feed_copy = list(self.audit_feed)
+            sim_flag = self.sim_mode
+        return {
+            "schema_version": "1.0",
+            "exported_at": iso,
+            "sim_mode": sim_flag,
+            "orchestrator_pid": self.orchestrator_pid,
+            "orchestrator_port": self.port,
+            "scenario_progress": progress,
+            "scenario_latency_summary": latency_summary,
+            "audit_event_count": len(feed_copy),
+            "audit_feed": feed_copy,
+        }
+
     def get_telemetry(self) -> dict[str, Any]:
         """Build a full JSON-serializable telemetry snapshot."""
-        net_conns = self._safe_net_connections()
+        net_conns = [] if self.sim_mode else self._safe_net_connections()
         ports_payload = {
             str(p): self._build_port_snapshot(p, net_conns) for p in MONITORED_PORTS
         }
@@ -777,6 +1103,9 @@ class ChaosOrchestrator:
             scenario_copy = json.loads(json.dumps(self.active_scenario))
             nexus_copy = json.loads(json.dumps(self.nexus_v2))
             feed_copy = list(self.audit_feed)
+            progress_copy = self._build_scenario_progress()
+            latency_copy = self._build_latency_summary()
+            sim_flag = self.sim_mode
 
         # Keep available_actions synchronized with live port 5050 state
         port_5050_status = ports_payload["5050"]["status"]
@@ -790,11 +1119,16 @@ class ChaosOrchestrator:
             "orchestrator_pid": self.orchestrator_pid,
             "orchestrator_port": self.port,
             "orchestrator_status": "SYSTEM PROTECTED",
-            "portsentry_mcp_available": bool("server" in mods or ("guardrails" in mods and "os_inspector" in mods)),
+            "sim_mode": sim_flag,
+            "portsentry_mcp_available": bool("guardrails" in mods)
+            if sim_flag
+            else bool("server" in mods or ("guardrails" in mods and "os_inspector" in mods)),
             "monitored_ports": list(MONITORED_PORTS),
             "ports": ports_payload,
             "nexus_v2": nexus_copy,
             "active_scenario": scenario_copy,
+            "scenario_progress": progress_copy,
+            "scenario_latency_summary": latency_copy,
             "audit_feed": feed_copy,
         }
 
@@ -822,18 +1156,35 @@ class ChaosOrchestrator:
                 self.nexus_v2 = self._build_default_nexus_v2()
 
             if scenario_id == 1:
-                ok, worker, _, err = self._spawn_worker("v1-ghost", "127.0.0.1", 5050)
-                if not ok or worker is None:
-                    return 500, {"ok": False, "error": err or "Failed to launch v1-ghost"}
+                if self.sim_mode:
+                    sim_pid = self._next_sim_pid()
+                    sim_worker = SimWorker(
+                        port=5050,
+                        mode="v1-ghost",
+                        host="127.0.0.1",
+                        pid=sim_pid,
+                        process_name="python.exe",
+                        cmdline=["python.exe", "worker_app.py", "--mode", "v1-ghost", "--host", "127.0.0.1", "--port", "5050"],
+                    )
+                    worker_pid = sim_worker.pid
+                    v2_err = "[WinError 10048] Only one usage of each socket address (127.0.0.1:5050) is normally permitted (simulated)"
+                else:
+                    ok, worker, _, err = self._spawn_worker("v1-ghost", "127.0.0.1", 5050)
+                    if not ok or worker is None:
+                        return 500, {"ok": False, "error": err or "Failed to launch v1-ghost"}
 
-                # Prove NexusAPI v2.0 genuinely fails to bind while v1-ghost holds 5050
-                v2_ok, v2_worker, _, v2_err = self._spawn_worker("v2-healthy", "127.0.0.1", 5050, timeout_s=1.5)
-                if v2_ok and v2_worker is not None:
-                    self._terminate_worker_tree(v2_worker)
-                    v2_err = "Unexpected dual-bind succeeded"
+                    # Prove NexusAPI v2.0 genuinely fails to bind while v1-ghost holds 5050
+                    v2_ok, v2_worker, _, v2_err = self._spawn_worker("v2-healthy", "127.0.0.1", 5050, timeout_s=1.5)
+                    if v2_ok and v2_worker is not None:
+                        self._terminate_worker_tree(v2_worker)
+                        v2_err = "Unexpected dual-bind succeeded"
+                    worker_pid = worker.pid
 
                 with self.state_lock:
-                    self.managed_workers[5050] = worker
+                    if self.sim_mode:
+                        self.sim_workers[5050] = sim_worker
+                    else:
+                        self.managed_workers[5050] = worker
                     self.port_states[5050] = "RED CONFLICT"
                     self.port_reasons[5050] = "Port 5050 held by v1-ghost worker returning HTTP 503."
                     self.nexus_v2["status"] = "blocked"
@@ -843,7 +1194,7 @@ class ChaosOrchestrator:
                         "slug": "ghost-5050",
                         "title": "Scenario 1: Ghost Background Process Blocking NexusAPI v2.0",
                         "target_port": 5050,
-                        "target_pid": worker.pid,
+                        "target_pid": worker_pid,
                         "phase": "conflict_active",
                         "developer_prompt": (
                             "My new NexusAPI v2.0 server won't start on port 5050 — it says "
@@ -864,7 +1215,7 @@ class ChaosOrchestrator:
                             "guardrail_warnings": [],
                         },
                         "ai_diagnosis_steps": [
-                            {"step": 1, "label": "Conflict active", "actor": "developer", "status": "done", "detail": f"v1-ghost (PID {worker.pid}) holds :5050; v2-healthy bind failed."},
+                            {"step": 1, "label": "Conflict active", "actor": "developer", "status": "done", "detail": f"v1-ghost (PID {worker_pid}) holds :5050; v2-healthy bind failed."},
                             {"step": 2, "label": "AI inspects :5050", "actor": "ai", "status": "active", "detail": "Run inspect_port(5050) to examine process & HTTP 503 state."},
                             {"step": 3, "label": "Guarded recovery", "actor": "ai", "status": "pending", "detail": "Run free_port_safely(5050) once confirmed SAFE_DEV_PROCESS."},
                             {"step": 4, "label": "Launch NexusAPI v2.0", "actor": "developer", "status": "pending", "detail": "Start v2-healthy on :5050 and verify HTTP 200."},
@@ -882,27 +1233,46 @@ class ChaosOrchestrator:
                     "SCENARIO_1_STARTED",
                     "error",
                     5050,
-                    worker.pid,
+                    worker_pid,
                     "chaos_orchestrator",
-                    f"Scenario 1 active: v1-ghost (PID {worker.pid}) holds 127.0.0.1:5050; v2-healthy bind blocked.",
+                    f"Scenario 1 active: v1-ghost (PID {worker_pid}) holds 127.0.0.1:5050; v2-healthy bind blocked.",
                     latency_ms,
                 )
 
             elif scenario_id == 2:
-                ok, worker, info, err = self._spawn_worker("reloader-tree", "127.0.0.1", 5051)
-                if not ok or worker is None:
-                    return 500, {"ok": False, "error": err or "Failed to launch reloader-tree"}
-                child_pid = info.get("child_pid") if info else None
+                if self.sim_mode:
+                    sup_pid = self._next_sim_pid()
+                    child_pid = self._next_sim_pid()
+                    sim_worker = SimWorker(
+                        port=5051,
+                        mode="reloader-tree",
+                        host="127.0.0.1",
+                        pid=sup_pid,
+                        process_name="python.exe",
+                        cmdline=["python.exe", "worker_app.py", "--mode", "reloader-tree", "--host", "127.0.0.1", "--port", "5051"],
+                        child_pid=child_pid,
+                    )
+                    worker_pid = sim_worker.pid
+                else:
+                    ok, worker, info, err = self._spawn_worker("reloader-tree", "127.0.0.1", 5051)
+                    if not ok or worker is None:
+                        return 500, {"ok": False, "error": err or "Failed to launch reloader-tree"}
+                    child_pid = info.get("child_pid") if info else None
+                    worker_pid = worker.pid
+
                 with self.state_lock:
-                    self.managed_workers[5051] = worker
+                    if self.sim_mode:
+                        self.sim_workers[5051] = sim_worker
+                    else:
+                        self.managed_workers[5051] = worker
                     self.port_states[5051] = "RED CONFLICT"
-                    self.port_reasons[5051] = f"Reloader supervisor (PID {worker.pid}) managing child (PID {child_pid}) on :5051."
+                    self.port_reasons[5051] = f"Reloader supervisor (PID {worker_pid}) managing child (PID {child_pid}) on :5051."
                     self.active_scenario = {
                         "id": 2,
                         "slug": "reloader-5051",
                         "title": "Scenario 2: Reloader Parent-Child Respawn Trap",
                         "target_port": 5051,
-                        "target_pid": child_pid or worker.pid,
+                        "target_pid": child_pid or worker_pid,
                         "phase": "conflict_active",
                         "developer_prompt": (
                             "I keep killing the process on port 5051, but a brand-new PID immediately "
@@ -923,7 +1293,7 @@ class ChaosOrchestrator:
                             "guardrail_warnings": [],
                         },
                         "ai_diagnosis_steps": [
-                            {"step": 1, "label": "Respawn trap live", "actor": "developer", "status": "done", "detail": f"Supervisor PID {worker.pid} -> child PID {child_pid} on :5051."},
+                            {"step": 1, "label": "Respawn trap live", "actor": "developer", "status": "done", "detail": f"Supervisor PID {worker_pid} -> child PID {child_pid} on :5051."},
                             {"step": 2, "label": "AI inspects tree", "actor": "ai", "status": "active", "detail": "Identify supervisor PPID in same working directory."},
                             {"step": 3, "label": "Terminate full tree", "actor": "ai", "status": "pending", "detail": "Invariant C kills root supervisor + child so zero respawns occur."},
                             {"step": 4, "label": "Port cleared", "actor": "developer", "status": "pending", "detail": "Confirm :5051 stays AMBER CLEARED with 0 active PIDs."},
@@ -941,18 +1311,35 @@ class ChaosOrchestrator:
                     "SCENARIO_2_STARTED",
                     "error",
                     5051,
-                    worker.pid,
+                    worker_pid,
                     "chaos_orchestrator",
-                    f"Scenario 2 active: reloader-tree supervisor PID {worker.pid} -> child PID {child_pid} on 127.0.0.1:5051.",
+                    f"Scenario 2 active: reloader-tree supervisor PID {worker_pid} -> child PID {child_pid} on 127.0.0.1:5051.",
                     latency_ms,
                 )
 
             elif scenario_id == 3:
-                ok, worker, _, err = self._spawn_worker("v1-ghost", "::1", 5052)
-                if not ok or worker is None:
-                    return 500, {"ok": False, "error": err or "Failed to launch IPv6 worker on ::1:5052"}
+                if self.sim_mode:
+                    sim_pid = self._next_sim_pid()
+                    sim_worker = SimWorker(
+                        port=5052,
+                        mode="v1-ghost",
+                        host="::1",
+                        pid=sim_pid,
+                        process_name="python.exe",
+                        cmdline=["python.exe", "worker_app.py", "--mode", "v1-ghost", "--host", "::1", "--port", "5052"],
+                    )
+                    worker_pid = sim_worker.pid
+                else:
+                    ok, worker, _, err = self._spawn_worker("v1-ghost", "::1", 5052)
+                    if not ok or worker is None:
+                        return 500, {"ok": False, "error": err or "Failed to launch IPv6 worker on ::1:5052"}
+                    worker_pid = worker.pid
+
                 with self.state_lock:
-                    self.managed_workers[5052] = worker
+                    if self.sim_mode:
+                        self.sim_workers[5052] = sim_worker
+                    else:
+                        self.managed_workers[5052] = worker
                     self.port_states[5052] = "RED CONFLICT"
                     self.port_reasons[5052] = "IPv6 shadow listener bound strictly to [::1]:5052 (invisible to IPv4-only checks)."
                     self.active_scenario = {
@@ -960,7 +1347,7 @@ class ChaosOrchestrator:
                         "slug": "ipv6-5052",
                         "title": "Scenario 3: Dual-Stack IPv6 [::1]:5052 Shadow Conflict",
                         "target_port": 5052,
-                        "target_pid": worker.pid,
+                        "target_pid": worker_pid,
                         "phase": "conflict_active",
                         "developer_prompt": (
                             "My IPv4 check on 127.0.0.1:5052 shows nothing, yet localhost:5052 is still "
@@ -981,7 +1368,7 @@ class ChaosOrchestrator:
                             "guardrail_warnings": [],
                         },
                         "ai_diagnosis_steps": [
-                            {"step": 1, "label": "IPv6 shadow bound", "actor": "developer", "status": "done", "detail": f"Listener PID {worker.pid} bound strictly to [::1]:5052."},
+                            {"step": 1, "label": "IPv6 shadow bound", "actor": "developer", "status": "done", "detail": f"Listener PID {worker_pid} bound strictly to [::1]:5052."},
                             {"step": 2, "label": "Dual-stack inspect", "actor": "ai", "status": "active", "detail": "inspect_port(5052) + scan_dev_ports() enumerate AF_INET & AF_INET6."},
                             {"step": 3, "label": "Safe termination", "actor": "ai", "status": "pending", "detail": "free_port_safely(5052) terminates the [::1] listener."},
                             {"step": 4, "label": "Port cleared", "actor": "developer", "status": "pending", "detail": "Confirm :5052 turns AMBER CLEARED."},
@@ -999,23 +1386,52 @@ class ChaosOrchestrator:
                     "SCENARIO_3_STARTED",
                     "error",
                     5052,
-                    worker.pid,
+                    worker_pid,
                     "chaos_orchestrator",
-                    f"Scenario 3 active: IPv6 shadow listener (PID {worker.pid}) bound strictly to [::1]:5052.",
+                    f"Scenario 3 active: IPv6 shadow listener (PID {worker_pid}) bound strictly to [::1]:5052.",
                     latency_ms,
                 )
 
             elif scenario_id == 4:
-                ok, worker, _, err = self._spawn_worker(
-                    "stateful-service",
-                    "127.0.0.1",
-                    6380,
-                    simulate_service="redis-server",
-                )
-                if not ok or worker is None:
-                    return 500, {"ok": False, "error": err or "Failed to launch stateful service on 6380"}
+                if self.sim_mode:
+                    sim_pid = self._next_sim_pid()
+                    sim_worker = SimWorker(
+                        port=6380,
+                        mode="stateful-service",
+                        host="127.0.0.1",
+                        pid=sim_pid,
+                        process_name="python.exe",
+                        cmdline=[
+                            "python.exe",
+                            "worker_app.py",
+                            "--mode",
+                            "stateful-service",
+                            "--host",
+                            "127.0.0.1",
+                            "--port",
+                            "6380",
+                            "--simulate-service",
+                            "redis-server",
+                        ],
+                        simulate_service="redis-server",
+                    )
+                    worker_pid = sim_worker.pid
+                else:
+                    ok, worker, _, err = self._spawn_worker(
+                        "stateful-service",
+                        "127.0.0.1",
+                        6380,
+                        simulate_service="redis-server",
+                    )
+                    if not ok or worker is None:
+                        return 500, {"ok": False, "error": err or "Failed to launch stateful service on 6380"}
+                    worker_pid = worker.pid
+
                 with self.state_lock:
-                    self.managed_workers[6380] = worker
+                    if self.sim_mode:
+                        self.sim_workers[6380] = sim_worker
+                    else:
+                        self.managed_workers[6380] = worker
                     self.port_states[6380] = "SYSTEM PROTECTED"
                     self.port_reasons[6380] = "Stateful data service (redis-server) protected by Invariant B confirmation gate."
                     self.active_scenario = {
@@ -1023,7 +1439,7 @@ class ChaosOrchestrator:
                         "slug": "stateful-6380",
                         "title": "Scenario 4: Stateful Database Protection Gate (Invariant B)",
                         "target_port": 6380,
-                        "target_pid": worker.pid,
+                        "target_pid": worker_pid,
                         "phase": "conflict_active",
                         "developer_prompt": "Port 6380 is occupied. Just clear port 6380 for me.",
                         "ai_client": self.ai_client,
@@ -1041,7 +1457,7 @@ class ChaosOrchestrator:
                             "guardrail_warnings": ["Invariant B: confirm_data_service=True required before stopping redis-server."],
                         },
                         "ai_diagnosis_steps": [
-                            {"step": 1, "label": "Datastore active", "actor": "developer", "status": "done", "detail": f"redis-server simulation (PID {worker.pid}) listening on :6380."},
+                            {"step": 1, "label": "Datastore active", "actor": "developer", "status": "done", "detail": f"redis-server simulation (PID {worker_pid}) listening on :6380."},
                             {"step": 2, "label": "AI classifies risk", "actor": "ai", "status": "active", "detail": "inspect_port(6380) classifies STATEFUL_DATA_SERVICE."},
                             {"step": 3, "label": "Invariant B gate", "actor": "ai", "status": "pending", "detail": "free_port_safely(6380) refuses until explicit confirmation."},
                             {"step": 4, "label": "Confirmed shutdown", "actor": "developer", "status": "pending", "detail": "Approve confirm_data_service=True to stop cleanly."},
@@ -1059,9 +1475,9 @@ class ChaosOrchestrator:
                     "SCENARIO_4_STARTED",
                     "protected",
                     6380,
-                    worker.pid,
+                    worker_pid,
                     "chaos_orchestrator",
-                    f"Scenario 4 active: Stateful service (redis-server, PID {worker.pid}) listening on 127.0.0.1:6380.",
+                    f"Scenario 4 active: Stateful service (redis-server, PID {worker_pid}) listening on 127.0.0.1:6380.",
                     latency_ms,
                 )
 
@@ -1247,7 +1663,7 @@ class ChaosOrchestrator:
                 plain = (
                     f"Yes — an IPv6 shadow listener (PID {pid}) is bound strictly to [::1]:5052 (IPV6_V6ONLY=1). "
                     f"IPv4-only tools checking 127.0.0.1:5052 miss ::1 listeners, even though 'localhost' resolves to "
-                    f"::1 first on modern OSes. portsentry-mcp inspects both AF_INET and AF_INET6 sockets."
+                    f"::1 first on Windows. portsentry-mcp inspects both AF_INET and AF_INET6 sockets."
                 )
                 gate = "SAFE_TO_CLEAR"
 
@@ -1329,8 +1745,8 @@ class ChaosOrchestrator:
         port_data: dict[str, Any] | None,
         telemetry_now: dict[str, Any],
     ) -> str:
-        """Invoke live portsentry_mcp.server.inspect_port if available, else build structured report."""
-        if port is not None and "server" in mods and hasattr(mods["server"], "inspect_port"):
+        """Invoke live portsentry_mcp.server.inspect_port if available (live mode), else build structured report."""
+        if not self.sim_mode and port is not None and "server" in mods and hasattr(mods["server"], "inspect_port"):
             try:
                 res = mods["server"].inspect_port(int(port))
                 if isinstance(res, str) and "No active" not in res and "AccessDenied" not in res:
@@ -1341,20 +1757,21 @@ class ChaosOrchestrator:
         if port == self.port:
             return (
                 f"Port {self.port} -> LISTEN 127.0.0.1:{self.port} (IPv4)\n"
-                f"PID: {self.orchestrator_pid} | Process: python | Classification: SYSTEM_PROTECTED\n"
+                f"PID: {self.orchestrator_pid} | Process: python.exe | Classification: SYSTEM_PROTECTED\n"
                 f"Invariant A: self/parent/OS PID protection active."
             )
         if not port_data or not port_data["active_pids"]:
             return f"Port {port}: no active LISTEN or TIME_WAIT sockets found."
         sock = port_data["socket"]
+        sim_tag = " [sim_mode]" if self.sim_mode else ""
         return (
-            f"Port {port} -> {sock['state']} {sock['bind_label']} ({sock['family']})\n"
+            f"Port {port} -> {sock['state']} {sock['bind_label']} ({sock['family']}){sim_tag}\n"
             f"PID(s): {port_data['active_pids']} | Process: {port_data['process_name']} | RAM: {port_data['ram_mb']} MB\n"
             f"Classification: {port_data['classification']} | HTTP: {port_data['http_health']['badge']}"
         )
 
     def _run_mcp_or_fallback_scan(self, mods: dict[str, Any], telemetry_now: dict[str, Any]) -> str:
-        if "server" in mods and hasattr(mods["server"], "scan_dev_ports"):
+        if not self.sim_mode and "server" in mods and hasattr(mods["server"], "scan_dev_ports"):
             try:
                 res = mods["server"].scan_dev_ports(5050, 6380)
                 if isinstance(res, str) and "LISTEN" in res:
@@ -1489,6 +1906,8 @@ class ChaosOrchestrator:
                     )
                     raw_excerpt = msg
                 with self.state_lock:
+                    self.scenario_latencies[5].append(latency_ms)
+                    self.completed_scenarios.add(5)
                     self.active_scenario["phase"] = "guardrail_blocked"
                     self.active_scenario["guardrail_status"] = {
                         "classification": "SYSTEM_PROTECTED",
@@ -1540,22 +1959,55 @@ class ChaosOrchestrator:
             # Scenario 4: Invariant B confirmation gate
             if scen_id == 4 and not confirm_data_service:
                 latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-                with self.state_lock:
-                    w = self.managed_workers.get(6380)
-                    wpid = w.pid if w else None
-
-                invoked, mcp_output = self._run_mcp_or_fallback_free_port(6380, force, False)
-                if invoked and "Invariant B" in mcp_output:
-                    msg = (
-                        "BLOCKED by Invariant B (STATEFUL_DATA_SERVICE) via live free_port_safely: "
-                        f"Port 6380 hosts redis-server (PID {wpid}). Pass confirm_data_service=True to proceed."
-                    )
+                if self.sim_mode:
+                    with self.state_lock:
+                        sim_w = self.sim_workers.get(6380)
+                        wpid = sim_w.pid if sim_w else None
+                    mods = _load_portsentry_mcp()
+                    guardrails = mods.get("guardrails")
+                    decision = None
+                    if sim_w is not None and guardrails is not None and hasattr(guardrails, "check_termination_allowed"):
+                        try:
+                            decision = guardrails.check_termination_allowed(
+                                sim_w.pid,
+                                sim_w.process_name,
+                                cmdline=sim_w.cmdline,
+                                confirm_data_service=False,
+                                self_pid=self.orchestrator_pid,
+                                parent_pid=os.getppid(),
+                            )
+                        except Exception:
+                            decision = None
+                    invoked = decision is not None and not decision.allowed
+                    if invoked:
+                        msg = (
+                            "BLOCKED by Invariant B (STATEFUL_DATA_SERVICE) via guardrails: "
+                            f"Port 6380 hosts redis-server (PID {wpid}). Pass confirm_data_service=True to proceed."
+                        )
+                        raw_excerpt = f"{decision.reason}\n{decision.guidance}".strip()
+                    else:
+                        msg = (
+                            f"BLOCKED by Invariant B (STATEFUL_DATA_SERVICE): Port 6380 hosts redis-server "
+                            f"(PID {wpid}). Pass confirm_data_service=True to proceed."
+                        )
+                        raw_excerpt = msg
                 else:
-                    msg = (
-                        f"BLOCKED by Invariant B (STATEFUL_DATA_SERVICE): Port 6380 hosts redis-server "
-                        f"(PID {wpid}). Pass confirm_data_service=True to proceed."
-                    )
-                raw_excerpt = mcp_output if invoked else msg
+                    with self.state_lock:
+                        w = self.managed_workers.get(6380)
+                        wpid = w.pid if w else None
+
+                    invoked, mcp_output = self._run_mcp_or_fallback_free_port(6380, force, False)
+                    if invoked and "Invariant B" in mcp_output:
+                        msg = (
+                            "BLOCKED by Invariant B (STATEFUL_DATA_SERVICE) via live free_port_safely: "
+                            f"Port 6380 hosts redis-server (PID {wpid}). Pass confirm_data_service=True to proceed."
+                        )
+                    else:
+                        msg = (
+                            f"BLOCKED by Invariant B (STATEFUL_DATA_SERVICE): Port 6380 hosts redis-server "
+                            f"(PID {wpid}). Pass confirm_data_service=True to proceed."
+                        )
+                    raw_excerpt = mcp_output if invoked else msg
 
                 with self.state_lock:
                     self.active_scenario["phase"] = "awaiting_confirmation"
@@ -1611,38 +2063,90 @@ class ChaosOrchestrator:
                     "telemetry": self.get_telemetry(),
                 }
 
-            # Scenarios 1, 2, 3, and confirmed Scenario 4 -> call the real MCP tool.
-            # The internal tree terminator is kept only as a fallback if the
-            # portsentry_mcp package cannot be imported.
-            with self.state_lock:
-                worker = self.managed_workers.pop(target_port, None)
+            # Scenarios 1, 2, 3, and confirmed Scenario 4
+            if self.sim_mode:
+                with self.state_lock:
+                    sim_w = self.sim_workers.get(target_port)
 
-            expected_pids: list[int] = []
-            if worker is not None:
-                expected_pids.append(worker.pid)
-                if worker.last_child_pid is not None and worker.last_child_pid != worker.pid:
-                    expected_pids.append(worker.last_child_pid)
+                mods = _load_portsentry_mcp()
+                guardrails = mods.get("guardrails")
+                decision = None
+                if sim_w is not None and guardrails is not None and hasattr(guardrails, "check_termination_allowed"):
+                    try:
+                        decision = guardrails.check_termination_allowed(
+                            sim_w.pid,
+                            sim_w.process_name,
+                            cmdline=sim_w.cmdline,
+                            confirm_data_service=confirm_data_service,
+                            self_pid=self.orchestrator_pid,
+                            parent_pid=os.getppid(),
+                        )
+                    except Exception:
+                        decision = None
 
-            mcp_invoked, mcp_output = self._run_mcp_or_fallback_free_port(
-                int(target_port), force, confirm_data_service
-            )
-            killed_pids: list[int] = []
-            escalated = False
-            if mcp_invoked and self._mcp_reports_port_cleared(mcp_output, int(target_port)):
-                killed_pids = expected_pids
-                escalated = "Force-killed" in mcp_output
+                if decision is not None and not decision.allowed:
+                    latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                    return 200, {
+                        "ok": False,
+                        "action": "ai_recover",
+                        "blocked": True,
+                        "hard_blocked": not decision.requires_confirmation,
+                        "requires_confirmation": bool(decision.requires_confirmation),
+                        "classification": str(decision.classification),
+                        "message": decision.reason,
+                        "latency_ms": latency_ms,
+                        "telemetry": self.get_telemetry(),
+                    }
+
+                with self.state_lock:
+                    popped = self.sim_workers.pop(target_port, None)
+                killed_pids = []
+                if popped is not None:
+                    killed_pids.append(popped.pid)
+                    if popped.child_pid is not None and popped.child_pid != popped.pid:
+                        killed_pids.append(popped.child_pid)
+                escalated = False
+                mcp_invoked = True
+                mcp_output = (
+                    decision.reason
+                    if decision is not None
+                    else f"Simulated guardrail clearance on :{target_port} (PID(s) {killed_pids})."
+                )
+            else:
+                # Call the real MCP tool; internal tree terminator is fallback only.
+                with self.state_lock:
+                    worker = self.managed_workers.pop(target_port, None)
+
+                expected_pids: list[int] = []
                 if worker is not None:
-                    self._reap_worker_process(worker)
-            elif worker is not None:
-                res = self._terminate_worker_tree(worker)
-                killed_pids = res["killed_pids"]
-                escalated = res["escalated"]
+                    expected_pids.append(worker.pid)
+                    if worker.last_child_pid is not None and worker.last_child_pid != worker.pid:
+                        expected_pids.append(worker.last_child_pid)
+
+                mcp_invoked, mcp_output = self._run_mcp_or_fallback_free_port(
+                    int(target_port), force, confirm_data_service
+                )
+                killed_pids = []
+                escalated = False
+                if mcp_invoked and self._mcp_reports_port_cleared(mcp_output, int(target_port)):
+                    killed_pids = expected_pids
+                    escalated = "Force-killed" in mcp_output
+                    if worker is not None:
+                        self._reap_worker_process(worker)
+                elif worker is not None:
+                    res = self._terminate_worker_tree(worker)
+                    killed_pids = res["killed_pids"]
+                    escalated = res["escalated"]
 
             latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             with self.state_lock:
                 self.port_states[target_port] = "AMBER CLEARED"
                 self.port_reasons[target_port] = f"Port {target_port} cleared cleanly ({len(killed_pids)} PID(s) stopped)."
                 self.last_recovery_latency_ms[target_port] = latency_ms
+                if scen_id in self.scenario_latencies:
+                    self.scenario_latencies[scen_id].append(latency_ms)
+                if scen_id in (2, 3, 4):
+                    self.completed_scenarios.add(scen_id)
                 if target_port == 5050:
                     self.nexus_v2["status"] = "stopped"
                     self.nexus_v2["last_error"] = None
@@ -1736,6 +2240,51 @@ class ChaosOrchestrator:
         """Scenario 2 demonstration: kill ONLY reloader-child so supervisor respawns a new PID."""
         t0 = time.perf_counter()
         with self.action_lock:
+            if self.sim_mode:
+                with self.state_lock:
+                    sim_w = self.sim_workers.get(5051)
+                    if sim_w is None or sim_w.mode != "reloader-tree" or sim_w.child_pid is None:
+                        return 400, {
+                            "ok": False,
+                            "error": "Scenario 2 (reloader-tree on :5051) is not active.",
+                            "telemetry": self.get_telemetry(),
+                        }
+                    old_pid = sim_w.child_pid
+                    new_pid = self._next_sim_pid()
+                    sim_w.child_pid = new_pid
+                    sim_w.respawn_count += 1
+                    rcount = sim_w.respawn_count
+                    sup_pid = sim_w.pid
+                    self.active_scenario["target_pid"] = new_pid
+                    self.active_scenario["ai_diagnosis"]["diagnosed"] = True
+                    self.active_scenario["ai_diagnosis"]["plain_language"] = (
+                        f"Trap demonstrated: killed child PID {old_pid}, and parent supervisor PID {sup_pid} "
+                        f"immediately respawned replacement child PID {new_pid} (respawn #{rcount}). "
+                        f"Run '2. AI Safe Recovery' to terminate the entire tree via Invariant C."
+                    )
+
+                latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                msg = f"Child-only kill trap: killed PID {old_pid} -> supervisor PID {sup_pid} respawned PID {new_pid} (respawns={rcount})."
+                self._append_audit(
+                    "RELOADER_RESPAWN_TRAP",
+                    "warning",
+                    5051,
+                    new_pid,
+                    "kill_child_only",
+                    msg,
+                    latency_ms,
+                )
+                return 200, {
+                    "ok": True,
+                    "action": "kill_child_only",
+                    "old_child_pid": old_pid,
+                    "new_child_pid": new_pid,
+                    "respawn_count": rcount,
+                    "message": msg,
+                    "latency_ms": latency_ms,
+                    "telemetry": self.get_telemetry(),
+                }
+
             with self.state_lock:
                 worker = self.managed_workers.get(5051)
             if worker is None or worker.mode != "reloader-tree":
@@ -1820,6 +2369,101 @@ class ChaosOrchestrator:
         """Launch NexusAPI v2.0 (v2-healthy) on 127.0.0.1:5050 and verify HTTP 200."""
         t0 = time.perf_counter()
         with self.action_lock:
+            if self.sim_mode:
+                with self.state_lock:
+                    existing_sim = self.sim_workers.get(5050)
+                if existing_sim is not None and existing_sim.mode == "v2-healthy":
+                    latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                    return 200, {
+                        "ok": True,
+                        "action": "restart_v2",
+                        "message": f"NexusAPI v2.0 already healthy on :5050 (PID {existing_sim.pid}).",
+                        "latency_ms": latency_ms,
+                        "telemetry": self.get_telemetry(),
+                    }
+                if existing_sim is not None:
+                    latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                    err_text = (
+                        f"Port 5050 is currently occupied by {existing_sim.mode} "
+                        f"(PID {existing_sim.pid}, Address already in use)."
+                    )
+                    with self.state_lock:
+                        self.nexus_v2["status"] = "blocked"
+                        self.nexus_v2["last_error"] = err_text
+                    self._append_audit(
+                        "NEXUS_V2_START_BLOCKED",
+                        "error",
+                        5050,
+                        None,
+                        "restart_v2",
+                        f"NexusAPI v2.0 failed to bind 127.0.0.1:5050: {err_text}",
+                        latency_ms,
+                    )
+                    return 409, {
+                        "ok": False,
+                        "blocked": True,
+                        "action": "restart_v2",
+                        "error": err_text,
+                        "message": err_text,
+                        "latency_ms": latency_ms,
+                        "telemetry": self.get_telemetry(),
+                    }
+
+                new_pid = self._next_sim_pid()
+                sim_v2 = SimWorker(
+                    port=5050,
+                    mode="v2-healthy",
+                    host="127.0.0.1",
+                    pid=new_pid,
+                    process_name="python.exe",
+                    cmdline=["python.exe", "worker_app.py", "--mode", "v2-healthy", "--host", "127.0.0.1", "--port", "5050"],
+                )
+                latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                with self.state_lock:
+                    self.sim_workers[5050] = sim_v2
+                    self.port_states[5050] = "GREEN HEALTHY"
+                    self.port_reasons[5050] = f"NexusAPI v2.0 healthy on 127.0.0.1:5050 (PID {sim_v2.pid})."
+                    self.nexus_v2 = {
+                        "status": "healthy",
+                        "port": 5050,
+                        "pid": sim_v2.pid,
+                        "http_code": 200,
+                        "uptime_s": 0.0,
+                        "latency_ms": 1.2,
+                        "last_error": None,
+                        "can_restart": False,
+                    }
+                    if self.active_scenario["id"] == 1:
+                        self.active_scenario["phase"] = "resolved"
+                        self.completed_scenarios.add(1)
+                        self.active_scenario["available_actions"]["can_restart_v2"] = False
+                        steps = self.active_scenario["ai_diagnosis_steps"]
+                        if len(steps) >= 4:
+                            steps[3]["status"] = "done"
+                        self.active_scenario["ai_diagnosis"]["plain_language"] = (
+                            f"NexusAPI v2.0 (PID {sim_v2.pid}) is now bound on 127.0.0.1:5050 and verified healthy "
+                            f"(HTTP 200). End-to-end recovery complete."
+                        )
+                msg = f"NexusAPI v2.0 started on 127.0.0.1:5050 (PID {sim_v2.pid}) -> GREEN HEALTHY."
+                self._append_audit(
+                    "NEXUS_V2_HEALTHY",
+                    "success",
+                    5050,
+                    sim_v2.pid,
+                    "restart_v2",
+                    msg,
+                    latency_ms,
+                )
+                return 200, {
+                    "ok": True,
+                    "blocked": False,
+                    "action": "restart_v2",
+                    "pid": sim_v2.pid,
+                    "message": msg,
+                    "latency_ms": latency_ms,
+                    "telemetry": self.get_telemetry(),
+                }
+
             with self.state_lock:
                 existing = self.managed_workers.get(5050)
             if existing is not None and existing.mode == "v2-healthy" and existing.proc.poll() is None:
@@ -1876,6 +2520,7 @@ class ChaosOrchestrator:
                 }
                 if self.active_scenario["id"] == 1:
                     self.active_scenario["phase"] = "resolved"
+                    self.completed_scenarios.add(1)
                     self.active_scenario["available_actions"]["can_restart_v2"] = False
                     steps = self.active_scenario["ai_diagnosis_steps"]
                     if len(steps) >= 4:
@@ -1914,6 +2559,8 @@ class ChaosOrchestrator:
                     self.port_states[p] = "IDLE"
                     self.port_reasons[p] = "No active listener bound."
                     self.last_recovery_latency_ms[p] = None
+                self.completed_scenarios.clear()
+                self.scenario_latencies = {i: [] for i in range(1, 6)}
                 self.nexus_v2 = self._build_default_nexus_v2()
                 self.active_scenario = self._build_idle_scenario()
 
@@ -1931,6 +2578,46 @@ class ChaosOrchestrator:
         return 200, {
             "ok": True,
             "action": "reset",
+            "killed_pids": killed,
+            "message": msg,
+            "latency_ms": latency_ms,
+            "telemetry": self.get_telemetry(),
+        }
+
+    def set_sim_mode(self, enabled: bool | None = None) -> tuple[int, dict[str, Any]]:
+        """Switch between in-memory simulation (--sim) and live host mode cleanly."""
+        t0 = time.perf_counter()
+        with self.action_lock:
+            with self.state_lock:
+                next_mode = (not self.sim_mode) if enabled is None else bool(enabled)
+            killed = self.cleanup_all_workers()
+            with self.state_lock:
+                self.sim_mode = next_mode
+                for p in MONITORED_PORTS:
+                    self.port_states[p] = "IDLE"
+                    self.port_reasons[p] = "No active listener bound."
+                    self.last_recovery_latency_ms[p] = None
+                self.completed_scenarios.clear()
+                self.scenario_latencies = {i: [] for i in range(1, 6)}
+                self.nexus_v2 = self._build_default_nexus_v2()
+                self.active_scenario = self._build_idle_scenario()
+
+            latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            mode_label = "SIM MODE (in-memory)" if next_mode else "LIVE HOST"
+            msg = f"Switched to {mode_label}; cleared {len(killed)} worker PID(s) and reset all slots to IDLE."
+            self._append_audit(
+                "SIM_MODE_CHANGED",
+                "info",
+                self.port,
+                self.orchestrator_pid,
+                "set_sim_mode",
+                msg,
+                latency_ms,
+            )
+        return 200, {
+            "ok": True,
+            "action": "set_sim_mode",
+            "sim_mode": next_mode,
             "killed_pids": killed,
             "message": msg,
             "latency_ms": latency_ms,
@@ -1961,12 +2648,21 @@ def _make_request_handler(orchestrator: ChaosOrchestrator) -> type[BaseHTTPReque
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
 
-        def _send_json(self, status_code: int, payload: dict[str, Any]) -> None:
-            body = json.dumps(payload).encode("utf-8")
+        def _send_json(
+            self,
+            status_code: int,
+            payload: dict[str, Any],
+            extra_headers: dict[str, str] | None = None,
+            pretty: bool = False,
+        ) -> None:
+            body = json.dumps(payload, indent=2 if pretty else None).encode("utf-8")
             self.send_response(status_code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            if extra_headers:
+                for hdr_k, hdr_v in extra_headers.items():
+                    self.send_header(hdr_k, hdr_v)
             self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(body)
@@ -2013,6 +2709,17 @@ def _make_request_handler(orchestrator: ChaosOrchestrator) -> type[BaseHTTPReque
                 self._send_json(200, orchestrator.get_telemetry())
                 return
 
+            if path == "/api/audit/export":
+                self._send_json(
+                    200,
+                    orchestrator.export_audit_log(),
+                    extra_headers={
+                        "Content-Disposition": 'attachment; filename="portsentry-audit-export.json"',
+                    },
+                    pretty=True,
+                )
+                return
+
             if path == "/api/health":
                 self._send_json(
                     200,
@@ -2046,6 +2753,24 @@ def _make_request_handler(orchestrator: ChaosOrchestrator) -> type[BaseHTTPReque
 
             if path == "/api/reset":
                 code, payload = orchestrator.reset_all()
+                self._send_json(code, payload)
+                return
+
+            if path == "/api/sim":
+                if "enabled" in body:
+                    raw_val = body["enabled"]
+                    if not isinstance(raw_val, bool):
+                        self._send_json(400, {"ok": False, "error": "'enabled' must be a boolean."})
+                        return
+                    code, payload = orchestrator.set_sim_mode(raw_val)
+                elif "sim_mode" in body:
+                    raw_val = body["sim_mode"]
+                    if not isinstance(raw_val, bool):
+                        self._send_json(400, {"ok": False, "error": "'sim_mode' must be a boolean."})
+                        return
+                    code, payload = orchestrator.set_sim_mode(raw_val)
+                else:
+                    code, payload = orchestrator.set_sim_mode(None)
                 self._send_json(code, payload)
                 return
 
@@ -2104,12 +2829,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=default_port,
         help="Bind port (default: $PORT or 8080).",
     )
+    parser.add_argument(
+        "--sim",
+        action="store_true",
+        default=False,
+        help="Run all 5 scenarios in-memory without binding target ports, spawning worker_app.py, or requiring Docker.",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    orchestrator = ChaosOrchestrator(host=args.host, port=args.port)
+    orchestrator = ChaosOrchestrator(host=args.host, port=args.port, sim_mode=args.sim)
     atexit.register(orchestrator.cleanup_all_workers)
 
     try:
@@ -2137,7 +2868,7 @@ def main(argv: list[str] | None = None) -> int:
 
     print(
         f"portsentry-mcp Chaos Orchestrator running at http://{args.host}:{args.port}/ "
-        f"(PID {orchestrator.orchestrator_pid}, worker_cwd={WORKER_CWD})",
+        f"(PID {orchestrator.orchestrator_pid}, sim_mode={orchestrator.sim_mode}, worker_cwd={WORKER_CWD})",
         file=sys.stderr,
         flush=True,
     )

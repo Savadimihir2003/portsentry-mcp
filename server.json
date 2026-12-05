@@ -1,0 +1,23 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.savadimihir2003/portsentry-mcp",
+  "title": "PortSentry MCP",
+  "description": "Windows MCP server for safe port-conflict diagnosis, process-tree cleanup, and Docker recovery.",
+  "version": "1.0.0",
+  "repository": {
+    "url": "https://github.com/Savadimihir2003/portsentry-mcp",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "portsentry-mcp",
+      "version": "1.0.0",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

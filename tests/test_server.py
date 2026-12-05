@@ -77,7 +77,14 @@ def test_free_port_safely_routes_docker_proxy_to_container_stop(
     assert "BLOCKED" not in output
 
 
-def _plain_entry(port: int, pid: int, name: str, status: str) -> SocketEntry:
+def _plain_entry(
+    port: int,
+    pid: int,
+    name: str,
+    status: str,
+    classification: str = "SAFE_DEV_PROCESS",
+    cmdline: list[str] | None = None,
+) -> SocketEntry:
     return SocketEntry(
         ip="127.0.0.1",
         port=port,
@@ -85,11 +92,11 @@ def _plain_entry(port: int, pid: int, name: str, status: str) -> SocketEntry:
         status=status,
         pid=pid,
         process_name=name,
-        cmdline=[name, "app.py"],
+        cmdline=list(cmdline) if cmdline is not None else [name, "app.py"],
         cwd=None,
         ram_mb=10.0,
         create_time=1700000000.0,
-        classification="SAFE_DEV_PROCESS",
+        classification=classification,
         is_docker_proxy=False,
         parent_pid=None,
         parent_name=None,
@@ -149,3 +156,244 @@ def test_main_runs_stdio_without_reassigning_stdout(
 
     assert calls == {"transport": "stdio"}
     assert sys.stdout is original_stdout
+
+
+def test_free_port_safely_blocks_unknown_binary_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unknown/custom binaries must be blocked unless explicitly opted in."""
+    monkeypatch.delenv("PORTSENTRY_CONFIRM_CUSTOM_SERVICE", raising=False)
+    entry = _plain_entry(
+        5050,
+        2345,
+        "custom-worker.exe",
+        "LISTEN",
+        classification="CUSTOM_SERVICE",
+    )
+    monkeypatch.setattr(server, "find_port_entries", lambda port: [entry])
+
+    terminated_calls: list[object] = []
+    monkeypatch.setattr(
+        server,
+        "terminate_process_tree",
+        lambda *args, **kwargs: terminated_calls.append((args, kwargs)),
+    )
+
+    output = server.free_port_safely(5050)
+
+    assert terminated_calls == []
+    assert "BLOCKED" in output
+    assert "confirm_custom_service=True" in output
+    assert "PORTSENTRY_CONFIRM_CUSTOM_SERVICE" in output
+
+
+def test_free_port_safely_allows_unknown_binary_with_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """confirm_custom_service=True allows terminating an unknown/custom binary."""
+    monkeypatch.delenv("PORTSENTRY_CONFIRM_CUSTOM_SERVICE", raising=False)
+    entry = _plain_entry(
+        5050,
+        2345,
+        "custom-worker.exe",
+        "LISTEN",
+        classification="CUSTOM_SERVICE",
+    )
+    monkeypatch.setattr(server, "find_port_entries", lambda port: [entry])
+
+    def fake_resolve(pid: int, create_time: float | None) -> tuple[object, list[object]]:
+        raise psutil.NoSuchProcess(pid)
+
+    monkeypatch.setattr(server, "resolve_reloader_root", fake_resolve)
+
+    signalled: list[int] = []
+
+    def fake_terminate(
+        targets: list[tuple[int, float | None]],
+        force: bool = False,
+    ) -> dict[str, list[int]]:
+        pids = [pid for pid, _ in targets]
+        signalled.extend(pids)
+        return {
+            "terminated": pids,
+            "killed": [],
+            "already_exited": [],
+            "ignored_zombies": [],
+            "skipped_pid_reused": [],
+            "skipped_protected": [],
+            "access_denied": [],
+        }
+
+    monkeypatch.setattr(server, "terminate_process_tree", fake_terminate)
+
+    output = server.free_port_safely(5050, confirm_custom_service=True)
+
+    assert signalled == [2345]
+    assert "Port 5050 cleared" in output
+    assert "BLOCKED" not in output
+
+
+def test_free_port_safely_allows_unknown_binary_with_env_var(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PORTSENTRY_CONFIRM_CUSTOM_SERVICE=1 allows terminating an unknown/custom binary."""
+    monkeypatch.setenv("PORTSENTRY_CONFIRM_CUSTOM_SERVICE", "1")
+    entry = _plain_entry(
+        5050,
+        2345,
+        "custom-worker.exe",
+        "LISTEN",
+        classification="CUSTOM_SERVICE",
+    )
+    monkeypatch.setattr(server, "find_port_entries", lambda port: [entry])
+
+    def fake_resolve(pid: int, create_time: float | None) -> tuple[object, list[object]]:
+        raise psutil.NoSuchProcess(pid)
+
+    monkeypatch.setattr(server, "resolve_reloader_root", fake_resolve)
+
+    signalled: list[int] = []
+
+    def fake_terminate(
+        targets: list[tuple[int, float | None]],
+        force: bool = False,
+    ) -> dict[str, list[int]]:
+        pids = [pid for pid, _ in targets]
+        signalled.extend(pids)
+        return {
+            "terminated": pids,
+            "killed": [],
+            "already_exited": [],
+            "ignored_zombies": [],
+            "skipped_pid_reused": [],
+            "skipped_protected": [],
+            "access_denied": [],
+        }
+
+    monkeypatch.setattr(server, "terminate_process_tree", fake_terminate)
+
+    output = server.free_port_safely(5050)
+
+    assert signalled == [2345]
+    assert "Port 5050 cleared" in output
+    assert "BLOCKED" not in output
+
+
+def test_free_port_safely_invariants_a_and_b_override_custom_opt_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Invariants A and B remain blocked even when both custom opt-ins are active."""
+    monkeypatch.setenv("PORTSENTRY_CONFIRM_CUSTOM_SERVICE", "1")
+
+    signalled: list[int] = []
+    monkeypatch.setattr(
+        server,
+        "terminate_process_tree",
+        lambda targets, force=False: signalled.extend(p for p, _ in targets) or {},
+    )
+
+    # Invariant A: protected binary
+    protected_entry = _plain_entry(
+        5050,
+        5555,
+        "Code.exe",
+        "LISTEN",
+        classification="SYSTEM_PROTECTED",
+    )
+    monkeypatch.setattr(server, "find_port_entries", lambda port: [protected_entry])
+    out_a = server.free_port_safely(5050, confirm_custom_service=True)
+    assert "BLOCKED" in out_a
+    assert signalled == []
+
+    # Invariant B: stateful binary and --simulate-service
+    for name, cmdline in [
+        ("postgres.exe", ["postgres.exe"]),
+        ("python.exe", ["python.exe", "worker_app.py", "--simulate-service", "redis-server"]),
+    ]:
+        stateful_entry = _plain_entry(
+            5432,
+            6666,
+            name,
+            "LISTEN",
+            classification="STATEFUL_DATA_SERVICE",
+            cmdline=cmdline,
+        )
+        monkeypatch.setattr(server, "find_port_entries", lambda port, e=stateful_entry: [e])
+        out_b = server.free_port_safely(5432, confirm_custom_service=True)
+        assert "BLOCKED" in out_b
+        assert "confirm_data_service=True" in out_b
+        assert signalled == []
+
+
+def test_inspect_port_unknown_binary_guidance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """inspect_port must emit CUSTOM_SERVICE guidance rather than SYSTEM_PROTECTED."""
+    entry = _plain_entry(
+        5050,
+        2345,
+        "custom-worker.exe",
+        "LISTEN",
+        classification="CUSTOM_SERVICE",
+    )
+    monkeypatch.setattr(server, "find_port_entries", lambda port: [entry])
+
+    output = server.inspect_port(5050)
+
+    assert "CUSTOM_SERVICE" in output
+    assert "confirm_custom_service=True" in output
+    assert "PORTSENTRY_CONFIRM_CUSTOM_SERVICE" in output
+    assert "protected system/IDE process" not in output
+
+
+def test_public_mcp_tool_count_at_most_five() -> None:
+    """Public MCP tool surface stays at most 5 tools and exposes confirm_custom_service."""
+    tools = server.mcp._tool_manager.list_tools()
+    names = {t.name for t in tools}
+
+    assert len(tools) <= 5
+    assert names == {
+        "inspect_port",
+        "scan_dev_ports",
+        "list_zombie_containers",
+        "free_port_safely",
+        "cleanup_zombie_containers",
+    }
+
+    free_tool = next(t for t in tools if t.name == "free_port_safely")
+    assert "confirm_custom_service" in free_tool.parameters.get("properties", {})
+
+
+def test_server_tools_emit_zero_stdout(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """All 5 MCP tools must emit zero output to stdout."""
+    monkeypatch.setattr(server, "find_port_entries", lambda port: [])
+    monkeypatch.setattr(server, "find_containers_by_port", lambda port: ([], None))
+    monkeypatch.setattr(server, "scan_listening_ports", lambda start, end: [])
+    monkeypatch.setattr(
+        "portsentry_mcp.docker_inspector.list_all_bound_ports",
+        lambda: ({}, None),
+    )
+    monkeypatch.setattr(server, "list_zombie_containers_info", lambda: ([], None))
+    monkeypatch.setattr(
+        server,
+        "cleanup_zombies",
+        lambda dry_run=True: {
+            "available": True,
+            "candidates": [],
+            "removed": [],
+            "skipped": [],
+            "message": "Dry run.",
+        },
+    )
+
+    server.inspect_port(5050)
+    server.scan_dev_ports(5050, 5055)
+    server.list_zombie_containers()
+    server.free_port_safely(5050)
+    server.cleanup_zombie_containers(dry_run=True)
+
+    captured = capsys.readouterr()
+    assert captured.out == ""

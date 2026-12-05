@@ -1,11 +1,15 @@
-"""Unit tests for portsentry_mcp.guardrails (Invariants A, B, C & Docker proxies)."""
+"""Unit tests for portsentry_mcp.guardrails (Invariants A, B, C, custom binaries & Docker proxies)."""
 
 from __future__ import annotations
 
+import ast
 import os
+from pathlib import Path
+import sys
 
 import pytest
 
+import portsentry_mcp.guardrails as guardrails_mod
 from portsentry_mcp.guardrails import (
     SafetyClassification,
     check_termination_allowed,
@@ -19,6 +23,8 @@ class TestSafetyClassificationEnum:
     def test_str_representation_and_equality(self) -> None:
         assert str(SafetyClassification.SAFE_DEV_PROCESS) == "SAFE_DEV_PROCESS"
         assert SafetyClassification.SAFE_DEV_PROCESS == "SAFE_DEV_PROCESS"
+        assert str(SafetyClassification.CUSTOM_SERVICE) == "CUSTOM_SERVICE"
+        assert SafetyClassification.CUSTOM_SERVICE == "CUSTOM_SERVICE"
         assert str(SafetyClassification.STATEFUL_DATA_SERVICE) == "STATEFUL_DATA_SERVICE"
         assert str(SafetyClassification.DOCKER_CONTAINER) == "DOCKER_CONTAINER"
         assert str(SafetyClassification.SYSTEM_PROTECTED) == "SYSTEM_PROTECTED"
@@ -87,7 +93,8 @@ class TestInvariantAProtectedPidsAndBinaries:
             "SVCHOST.EXE",
             r"C:\Program Files\Microsoft VS Code\Code.exe",
             "/usr/sbin/sshd",
-            "/Applications/Cursor.app/Contents/MacOS/Cursor",
+            r"C:\Users\dev\AppData\Local\Programs\cursor\Cursor.exe",
+            "C:/Users/dev/AppData/Local/Programs/cursor/Cursor",
         ],
     )
     def test_protected_binaries_blocked_case_insensitively(self, binary_name: str) -> None:
@@ -279,20 +286,189 @@ class TestDockerProxyAndDevSupervisors:
         assert decision.reason
         assert decision.guidance
 
-    def test_generic_dev_binary_not_supervisor_still_safe(self) -> None:
-        assert is_dev_supervisor("my-local-api") is False
-        assert classify_process(33001, "my-local-api") == SafetyClassification.SAFE_DEV_PROCESS
+    @pytest.mark.parametrize(
+        "binary_name",
+        [
+            "my-local-api",
+            "custom-worker.exe",
+            r"C:\apps\custom-svc.exe",
+            "",
+        ],
+    )
+    def test_unknown_custom_binary_blocked_by_default(
+        self,
+        binary_name: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.delenv("PORTSENTRY_CONFIRM_CUSTOM_SERVICE", raising=False)
+        assert is_dev_supervisor(binary_name) is False
+        assert classify_process(33001, binary_name) == SafetyClassification.CUSTOM_SERVICE
+
+        decision = check_termination_allowed(
+            33001,
+            binary_name,
+            self_pid=11111,
+            parent_pid=22222,
+        )
+        assert decision.allowed is False
+        assert decision.requires_confirmation is True
+        assert decision.classification == SafetyClassification.CUSTOM_SERVICE
+        assert "confirm_custom_service=True" in decision.guidance
+        assert "PORTSENTRY_CONFIRM_CUSTOM_SERVICE" in decision.guidance
+
+    def test_unknown_custom_binary_allowed_with_explicit_flag(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.delenv("PORTSENTRY_CONFIRM_CUSTOM_SERVICE", raising=False)
         decision = check_termination_allowed(
             33001,
             "my-local-api",
             self_pid=11111,
             parent_pid=22222,
+            confirm_custom_service=True,
         )
         assert decision.allowed is True
+        assert decision.requires_confirmation is False
+        assert decision.classification == SafetyClassification.CUSTOM_SERVICE
+        assert "confirm_custom_service=True" in decision.reason
 
-    def test_zero_stdout_output(self, capsys: pytest.CaptureFixture[str]) -> None:
+    @pytest.mark.parametrize(
+        ("env_value", "expected_allowed"),
+        [
+            ("1", True),
+            ("true", True),
+            ("TRUE", True),
+            ("yes", True),
+            ("on", True),
+            ("  Yes  ", True),
+            ("0", False),
+            ("false", False),
+            ("no", False),
+            ("", False),
+            (None, False),
+        ],
+    )
+    def test_unknown_custom_binary_env_var_opt_in(
+        self,
+        env_value: str | None,
+        expected_allowed: bool,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        if env_value is None:
+            monkeypatch.delenv("PORTSENTRY_CONFIRM_CUSTOM_SERVICE", raising=False)
+        else:
+            monkeypatch.setenv("PORTSENTRY_CONFIRM_CUSTOM_SERVICE", env_value)
+
+        decision = check_termination_allowed(
+            33001,
+            "custom-worker.exe",
+            self_pid=11111,
+            parent_pid=22222,
+        )
+        assert decision.allowed is expected_allowed
+        assert decision.requires_confirmation is (not expected_allowed)
+        assert decision.classification == SafetyClassification.CUSTOM_SERVICE
+
+    def test_invariants_a_b_and_docker_override_custom_opt_in(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("PORTSENTRY_CONFIRM_CUSTOM_SERVICE", "1")
+
+        # Invariant A: protected PIDs, None, self, parent, and protected binaries
+        for pid, name in [
+            (0, "System Idle Process"),
+            (1, "init"),
+            (4, "System"),
+            (None, ""),
+            (11111, "custom-worker.exe"),
+            (22222, "custom-worker.exe"),
+            (33100, "Code.exe"),
+            (33101, "svchost.exe"),
+        ]:
+            decision = check_termination_allowed(
+                pid,  # type: ignore[arg-type]
+                name,
+                confirm_data_service=True,
+                self_pid=11111,
+                parent_pid=22222,
+                confirm_custom_service=True,
+            )
+            assert decision.allowed is False
+            assert decision.requires_confirmation is False
+            assert decision.classification == SafetyClassification.SYSTEM_PROTECTED
+
+        # Invariant B: stateful binaries and --simulate-service still require confirm_data_service
+        for name, cmdline in [
+            ("postgres.exe", None),
+            ("redis-server", None),
+            ("python.exe", ["python.exe", "worker_app.py", "--simulate-service", "redis-server"]),
+        ]:
+            decision = check_termination_allowed(
+                33200,
+                name,
+                confirm_data_service=False,
+                self_pid=11111,
+                parent_pid=22222,
+                cmdline=cmdline,
+                confirm_custom_service=True,
+            )
+            assert decision.allowed is False
+            assert decision.requires_confirmation is True
+            assert decision.classification == SafetyClassification.STATEFUL_DATA_SERVICE
+
+        # Docker proxy still routes to Docker API
+        for name, flag in [
+            ("com.docker.backend.exe", False),
+            ("docker-proxy", False),
+            ("helper.exe", True),
+        ]:
+            decision = check_termination_allowed(
+                33300,
+                name,
+                confirm_data_service=True,
+                self_pid=11111,
+                parent_pid=22222,
+                is_docker_proxy=flag,
+                confirm_custom_service=True,
+            )
+            assert decision.allowed is False
+            assert decision.requires_confirmation is False
+            assert decision.classification == SafetyClassification.DOCKER_CONTAINER
+
+    def test_guardrails_ast_imports_pure_stdlib_only(self) -> None:
+        source = Path(guardrails_mod.__file__).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        imported_roots: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    imported_roots.add(alias.name.split(".", 1)[0])
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported_roots.add(node.module.split(".", 1)[0])
+
+        assert "psutil" not in imported_roots
+        assert "docker" not in imported_roots
+        assert imported_roots <= sys.stdlib_module_names
+
+    def test_zero_stdout_output(
+        self,
+        capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.delenv("PORTSENTRY_CONFIRM_CUSTOM_SERVICE", raising=False)
         classify_process(33002, "python")
+        classify_process(33003, "custom-worker.exe")
         check_termination_allowed(0, "System")
         check_termination_allowed(33002, "redis-server")
+        check_termination_allowed(33003, "custom-worker.exe", self_pid=11111, parent_pid=22222)
+        check_termination_allowed(
+            33003,
+            "custom-worker.exe",
+            self_pid=11111,
+            parent_pid=22222,
+            confirm_custom_service=True,
+        )
         captured = capsys.readouterr()
         assert captured.out == ""

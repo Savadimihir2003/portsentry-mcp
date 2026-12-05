@@ -50,7 +50,7 @@ logger = logging.getLogger("portsentry_mcp.server")
 mcp = FastMCP(
     "portsentry-mcp",
     instructions=(
-        "Cross-platform MCP server that gives AI coding assistants deterministic, "
+        "Windows MCP server that gives AI coding assistants deterministic, "
         "safety-gated control over local network port conflicts, orphaned dev-server "
         "process trees, and zombie Docker containers."
     ),
@@ -77,6 +77,7 @@ def _next_steps_for_classification(
     port: int,
     name: str | None,
     confirm_data_service: bool = False,
+    confirm_custom_service: bool = False,
 ) -> str:
     name = name or "unknown"
     if classification == SafetyClassification.SAFE_DEV_PROCESS:
@@ -106,6 +107,18 @@ def _next_steps_for_classification(
             "Check the restart policy — if it is `always` or `unless-stopped` the container "
             "will restart automatically unless you update the policy or run `docker compose down`."
         )
+    if classification == SafetyClassification.CUSTOM_SERVICE:
+        if confirm_custom_service:
+            return (
+                f"**AI guidance:** `confirm_custom_service=True` was set. "
+                f"Call `free_port_safely(port={port}, confirm_custom_service=True)` to stop **{name}**."
+            )
+        return (
+            f"**AI guidance:** **{name}** is a custom or unrecognized binary (not a known dev runtime/supervisor). "
+            "Ask the developer to confirm stopping it, then call "
+            f"`free_port_safely(port={port}, confirm_custom_service=True)` "
+            "(or set `PORTSENTRY_CONFIRM_CUSTOM_SERVICE=1`)."
+        )
     # SYSTEM_PROTECTED
     return (
         f"**AI guidance:** Port {port} is held by a **protected system/IDE process** (`{name}`). "
@@ -128,7 +141,7 @@ def inspect_port(port: int) -> str:
     you through the resolution.
 
     Edge cases handled:
-    - psutil.AccessDenied (macOS / restricted Linux): falls back to per-process enumeration.
+    - psutil.AccessDenied (restricted Windows permissions): falls back to per-process enumeration.
     - TIME_WAIT / FIN_WAIT kernel cooldown sockets (pid=None).
     - Docker port-proxy resolution → actual container name, image, restart policy.
     - Dual-stack IPv4 + IPv6 listeners reported together.
@@ -350,8 +363,7 @@ def list_zombie_containers() -> str:
             **Docker is unavailable:** {err}
 
             **AI guidance:** The Docker daemon is not running or not installed. \
-            If you need Docker for this project, start it with `docker desktop` (macOS/Windows) \
-            or `sudo systemctl start docker` (Linux). \
+            If you need Docker for this project, start Docker Desktop on Windows. \
             Port conflicts from Docker containers are not visible until the daemon is running.
         """)
 
@@ -417,14 +429,17 @@ def free_port_safely(
     port: int,
     force: bool = False,
     confirm_data_service: bool = False,
+    confirm_custom_service: bool = False,
 ) -> str:
     """Safely terminate the process or Docker container blocking a port.
 
-    Enforces five invariants before any termination:
+    Enforces five invariants (plus custom-binary opt-in) before any termination:
     - **Invariant A:** Hard-blocks OS/kernel PIDs (0, 1, 4), self, parent, and
-      protected system binaries (systemd, dockerd, sshd, VS Code, Cursor, etc.).
+      protected system binaries (System, svchost.exe, explorer.exe, dockerd, VS Code, Cursor, etc.).
     - **Invariant B:** Refuses to stop databases/brokers (postgres, mysqld, mongod,
       redis-server, rabbitmq) unless `confirm_data_service=True`.
+    - **Custom binaries:** Blocks unknown or custom binaries unless
+      `confirm_custom_service=True` or `PORTSENTRY_CONFIRM_CUSTOM_SERVICE=1` is set.
     - **Invariant C:** When a listener is a child worker under a reloader supervisor
       (uvicorn, gunicorn, nodemon, vite, next, node, python…) in the same directory,
       terminates the **entire process tree** so the supervisor cannot respawn a new
@@ -436,9 +451,10 @@ def free_port_safely(
       `unless-stopped` restart policy (it will be recreated automatically).
 
     Args:
-        port:                 Port to free (1–65535).
-        force:                Skip graceful SIGTERM and go straight to SIGKILL.
-        confirm_data_service: Required to stop a stateful database/broker process.
+        port:                   Port to free (1–65535).
+        force:                  Skip graceful SIGTERM and go straight to SIGKILL.
+        confirm_data_service:   Required to stop a stateful database/broker process.
+        confirm_custom_service: Required to stop a custom or unrecognized binary.
     """
     try:
         validate_port(port)
@@ -526,6 +542,7 @@ def free_port_safely(
             confirm_data_service=confirm_data_service,
             cmdline=entry.cmdline,
             is_docker_proxy=entry.is_docker_proxy,
+            confirm_custom_service=confirm_custom_service,
         )
 
         if not decision.allowed:
@@ -535,10 +552,16 @@ def free_port_safely(
                 f"**AI guidance:** {decision.guidance}\n"
             )
             if decision.requires_confirmation:
-                lines.append(
-                    f"To proceed, re-call `free_port_safely(port={port}, confirm_data_service=True)` "
-                    "after the developer confirms they understand the risk.\n"
-                )
+                if decision.classification == SafetyClassification.CUSTOM_SERVICE:
+                    lines.append(
+                        f"To proceed, re-call `free_port_safely(port={port}, confirm_custom_service=True)` "
+                        "(or set `PORTSENTRY_CONFIRM_CUSTOM_SERVICE=1`) after the developer confirms.\n"
+                    )
+                else:
+                    lines.append(
+                        f"To proceed, re-call `free_port_safely(port={port}, confirm_data_service=True)` "
+                        "after the developer confirms they understand the risk.\n"
+                    )
             continue
 
         # ── OS process path (Invariants C + D) ──────────────────────────────
@@ -655,7 +678,7 @@ def cleanup_zombie_containers(dry_run: bool = True) -> str:
             **Docker unavailable:** {result.get("message", "Docker daemon is not reachable.")}
 
             **AI guidance:** Start the Docker daemon and retry. \
-            On macOS/Windows open Docker Desktop; on Linux run `sudo systemctl start docker`.
+            On Windows, open Docker Desktop.
         """)
 
     candidates: list = result.get("candidates", [])

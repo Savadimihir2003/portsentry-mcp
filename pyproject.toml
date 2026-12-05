@@ -4,11 +4,9 @@ build-backend = "hatchling.build"
 
 [project]
 name = "portsentry-mcp"
-version = "0.1.0"
-description = "Cross-platform MCP server that safely diagnoses local port conflicts, reloader process trees, TIME_WAIT locks, and zombie Docker containers."
+version = "1.0.0"
+description = "Windows-first MCP server that safely diagnoses local port conflicts, reloader process trees, TIME_WAIT locks, and zombie Docker containers."
 readme = "README.md"
-license = "MIT"
-license-files = ["LICENSE"]
 requires-python = ">=3.10"
 authors = [
     { name = "portsentry-mcp contributors" },
@@ -23,10 +21,9 @@ keywords = [
     "fastmcp",
 ]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
-    "Operating System :: OS Independent",
+    "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
@@ -40,6 +37,11 @@ dependencies = [
     "psutil>=6.0.0",
     "docker>=7.1.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/Savadimihir2003/portsentry-mcp"
+Repository = "https://github.com/Savadimihir2003/portsentry-mcp"
+Changelog = "https://github.com/Savadimihir2003/portsentry-mcp/blob/main/CHANGELOG.md"
 
 [project.scripts]
 portsentry-mcp = "portsentry_mcp.server:main"
@@ -57,6 +59,7 @@ packages = ["src/portsentry_mcp"]
 exclude = [
     ".agents/",
     "dist/",
+    "docs/superpowers/",
     "uv.lock",
 ]
 

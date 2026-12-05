@@ -1,4 +1,4 @@
-"""Cross-platform OS socket and process-tree inspector/terminator."""
+"""Windows OS socket and process-tree inspector/terminator."""
 
 from __future__ import annotations
 
