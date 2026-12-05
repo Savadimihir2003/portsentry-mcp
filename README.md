@@ -32,7 +32,7 @@ AI assistants usually respond to port conflicts by guessing platform-specific sh
 
 The assistant never guesses shell commands. It asks `portsentry-mcp` for facts, receives a structured report (PID, process tree, socket family, Docker owner), and then calls `free_port_safely` only for an owner the guardrails allow. Protected processes, stateful databases, and custom binaries stop the flow until a human explicitly opts in.
 
-[Open the interactive flow](docs/assets/portsentry-flow.html) for pan, zoom, focus, and export.
+[Open the interactive flow](docs/assets/portsentry-flow.html) for pan, zoom, focus, search, and export. It opens at full scale with no auto-playing camera, so the whole path stays readable.
 
 ## Safety invariants
 
